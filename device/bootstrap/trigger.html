@@ -1,0 +1,24 @@
+<html lang="zh">
+<head>
+    <meta charset="utf-8" />
+    <title>信息屏引导</title>
+    <script>
+        nativeBridge.accessHasharrayProperty("com.lab126.transfer", "request_upload", {
+            url: "http://127.0.0.1",
+            // 先建 logs 目录再重定向：目录不存在时 shell 会在重定向这一步直接失败，
+            // 命令根本不会执行，也不会留下任何痕迹（第一次触发就是这么卡住的）。
+            // triggered.txt 用来证明「命令真的被 framework 跑起来了」。
+            source_command: "sh -c 'mkdir -p /mnt/us/infoscreen/logs; date > /mnt/us/infoscreen/logs/triggered.txt; sh /mnt/us/infoscreen/bin/dispatch.sh > /mnt/us/infoscreen/logs/dispatch.out 2>&1'",
+            // 每次打开页面都用新的 id：验证流程要反复触发十几次，
+            // 固定 id 万一被传输管理器当成重复请求忽略，就再也触发不动了。
+            unique_id: "infoscreen-" + Date.now(),
+            netid: 1,
+            priority: 50,
+            notify_progress_interval: 20,
+            notify_pub: "com.lab126.archive",
+            notify_prop: "transferProgressNotification",
+        });
+    </script>
+</head>
+<body>正在启动信息屏引导，请稍候…</body>
+</html>

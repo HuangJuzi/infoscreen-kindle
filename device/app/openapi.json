@@ -1,0 +1,427 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Kindle 信息屏 API",
+    "version": "1.0.0",
+    "description": "Kindle 信息屏设备（Alpine chroot + Python 守护进程）的 HTTP 接口。认证用 `Authorization: Bearer <token>` 或查询参数 `t=<token>`；token 在设备 `/mnt/us/infoscreen/data/config.json` 的 `settings.http.token`，也可扫主页二维码从 URL 里拿到。所有错误返回 `{\"error\": {\"code\", \"message\"}}`。"
+  },
+  "servers": [
+    {"url": "http://{host}:8080", "variables": {"host": {"default": "192.168.1.23"}}}
+  ],
+  "security": [{"bearerAuth": []}],
+  "components": {
+    "securitySchemes": {
+      "bearerAuth": {"type": "http", "scheme": "bearer"},
+      "tokenQuery": {"type": "apiKey", "in": "query", "name": "t"}
+    },
+    "schemas": {
+      "Error": {
+        "type": "object",
+        "required": ["error"],
+        "properties": {
+          "error": {
+            "type": "object",
+            "required": ["code", "message"],
+            "properties": {
+              "code": {"type": "string", "examples": ["invalid_request", "unauthorized", "not_found", "payload_too_large", "internal_error"]},
+              "message": {"type": "string"}
+            }
+          }
+        }
+      },
+      "Location": {
+        "type": "object",
+        "properties": {
+          "name": {"type": "string", "maxLength": 40},
+          "latitude": {"type": ["number", "null"], "minimum": -90, "maximum": 90},
+          "longitude": {"type": ["number", "null"], "minimum": -180, "maximum": 180}
+        }
+      },
+      "Settings": {
+        "type": "object",
+        "properties": {
+          "location": {"$ref": "#/components/schemas/Location"},
+          "weather": {
+            "type": "object",
+            "properties": {"interval_min": {"type": "integer", "minimum": 5, "maximum": 240}}
+          },
+          "refresh": {
+            "type": "object",
+            "properties": {
+              "interval_sec": {"type": "integer", "minimum": 30, "maximum": 60},
+              "full_refresh_min": {"type": "integer", "minimum": 1, "maximum": 240}
+            }
+          }
+        }
+      },
+      "SettingsPatch": {
+        "type": "object",
+        "description": "局部更新；location 只给 name 时设备自动查经纬度。http 设置不可通过 API 修改。",
+        "properties": {
+          "location": {
+            "type": "object",
+            "properties": {
+              "name": {"type": "string", "maxLength": 40},
+              "latitude": {"type": "number", "minimum": -90, "maximum": 90},
+              "longitude": {"type": "number", "minimum": -180, "maximum": 180}
+            }
+          },
+          "weather": {"type": "object", "properties": {"interval_min": {"type": "integer", "minimum": 5, "maximum": 240}}},
+          "refresh": {"type": "object", "properties": {"interval_sec": {"type": "integer", "minimum": 30, "maximum": 60}, "full_refresh_min": {"type": "integer", "minimum": 1, "maximum": 240}}}
+        }
+      },
+      "Course": {
+        "type": "object",
+        "required": ["id", "name", "day", "start", "end", "location"],
+        "properties": {
+          "id": {"type": "string", "examples": ["c1"]},
+          "name": {"type": "string", "maxLength": 20},
+          "day": {"type": "integer", "minimum": 1, "maximum": 7, "description": "1=周一 … 7=周日"},
+          "start": {"type": "string", "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$"},
+          "end": {"type": "string", "pattern": "^([01][0-9]|2[0-3]):[0-5][0-9]$"},
+          "location": {"type": "string", "maxLength": 20}
+        }
+      },
+      "CourseInput": {
+        "type": "object",
+        "required": ["name", "day", "start", "end"],
+        "properties": {
+          "name": {"type": "string", "maxLength": 20},
+          "day": {"type": "integer", "minimum": 1, "maximum": 7},
+          "start": {"type": "string"},
+          "end": {"type": "string"},
+          "location": {"type": "string", "maxLength": 20}
+        }
+      },
+      "CoursePatch": {
+        "type": "object",
+        "properties": {
+          "name": {"type": "string", "maxLength": 20},
+          "day": {"type": "integer", "minimum": 1, "maximum": 7},
+          "start": {"type": "string"},
+          "end": {"type": "string"},
+          "location": {"type": "string", "maxLength": 20}
+        }
+      },
+      "Push": {
+        "type": "object",
+        "required": ["id", "type", "title", "body", "image", "created_at", "read"],
+        "properties": {
+          "id": {"type": "string", "examples": ["p3"]},
+          "type": {"type": "string", "enum": ["text", "image", "mixed"]},
+          "title": {"type": "string", "maxLength": 20},
+          "body": {"type": "string", "maxLength": 300},
+          "image": {"type": ["string", "null"], "examples": ["/data/push/p3.png"]},
+          "created_at": {"type": "integer", "description": "Unix 时间戳（秒）"},
+          "read": {"type": "boolean"}
+        }
+      },
+      "TextPush": {
+        "type": "object",
+        "required": ["title", "body"],
+        "properties": {
+          "title": {"type": "string", "maxLength": 20},
+          "body": {"type": "string", "maxLength": 300}
+        },
+        "description": "title 和 body 至少有一个非空"
+      },
+      "ImagePush": {
+        "type": "object",
+        "description": "图片三选一：image_base64（支持 data URL 前缀）或 image_url（http/https，≤3 次跳转，≤5 MB）。multipart/form-data 上传时用 file 字段。图片 ≤5 MB、≤4000×4000。",
+        "properties": {
+          "image_base64": {"type": "string"},
+          "image_url": {"type": "string", "format": "uri"}
+        }
+      },
+      "MixedPush": {
+        "type": "object",
+        "description": "图片三选一（同 ImagePush）+ title / body；multipart 时 file 为图片、title/body 为普通字段。",
+        "properties": {
+          "title": {"type": "string", "maxLength": 20},
+          "body": {"type": "string", "maxLength": 300},
+          "image_base64": {"type": "string"},
+          "image_url": {"type": "string", "format": "uri"}
+        }
+      },
+      "Weather": {
+        "type": ["object", "null"],
+        "properties": {
+          "temp": {"type": "number"},
+          "feels_like": {"type": "number"},
+          "humidity": {"type": "number"},
+          "code": {"type": "integer"},
+          "desc": {"type": "string"},
+          "icon": {"type": "string"},
+          "high": {"type": "number"},
+          "low": {"type": "number"},
+          "aqi": {"type": ["integer", "null"]},
+          "aqi_level": {"type": ["string", "null"]},
+          "updated_at": {"type": "integer"},
+          "failed_at": {"type": ["integer", "null"]}
+        }
+      },
+      "State": {
+        "type": "object",
+        "required": ["now", "mode", "page", "settings", "weather", "courses_today", "push", "unread"],
+        "properties": {
+          "now": {"type": "string"},
+          "mode": {"type": "string", "enum": ["info", "read"]},
+          "page": {"type": "string", "enum": ["home", "push"]},
+          "settings": {"$ref": "#/components/schemas/Settings"},
+          "weather": {"$ref": "#/components/schemas/Weather"},
+          "courses_today": {"type": "array", "items": {"$ref": "#/components/schemas/Course"}},
+          "push": {"type": "array", "items": {"$ref": "#/components/schemas/Push"}},
+          "unread": {"type": "integer"}
+        }
+      },
+      "PushSummary": {
+        "type": "object",
+        "properties": {
+          "push": {"type": "array", "items": {"$ref": "#/components/schemas/Push"}},
+          "unread": {"type": "integer"},
+          "push_index": {"type": "integer"}
+        }
+      }
+    },
+    "responses": {
+      "Unauthorized": {
+        "description": "缺少或错误的 token",
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+      },
+      "BadRequest": {
+        "description": "参数不合法",
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+      },
+      "NotFound": {
+        "description": "资源不存在",
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+      },
+      "TooLarge": {
+        "description": "请求体超过 8 MB 或图片超过 5 MB",
+        "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}
+      }
+    }
+  },
+  "paths": {
+    "/api/state": {
+      "get": {
+        "summary": "全量快照",
+        "responses": {
+          "200": {"description": "当前状态", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/State"}}}},
+          "401": {"$ref": "#/components/responses/Unauthorized"}
+        }
+      }
+    },
+    "/api/settings": {
+      "put": {
+        "summary": "局部更新设置",
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/SettingsPatch"}}}},
+        "responses": {
+          "200": {"description": "更新后的设置", "content": {"application/json": {"schema": {"type": "object", "properties": {"settings": {"$ref": "#/components/schemas/Settings"}}}}}},
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"}
+        }
+      }
+    },
+    "/api/geocode": {
+      "get": {
+        "summary": "城市搜索",
+        "parameters": [{"name": "q", "in": "query", "required": true, "schema": {"type": "string"}}],
+        "responses": {
+          "200": {"description": "候选地点", "content": {"application/json": {"schema": {"type": "object", "properties": {"results": {"type": "array", "items": {"type": "object", "properties": {"name": {"type": "string"}, "admin1": {"type": "string"}, "country": {"type": "string"}, "latitude": {"type": "number"}, "longitude": {"type": "number"}}}}}}}}},
+          "401": {"$ref": "#/components/responses/Unauthorized"}
+        }
+      }
+    },
+    "/api/courses": {
+      "get": {
+        "summary": "课程列表",
+        "parameters": [{"name": "day", "in": "query", "required": false, "schema": {"type": "integer", "minimum": 1, "maximum": 7}}],
+        "responses": {
+          "200": {"description": "课程", "content": {"application/json": {"schema": {"type": "object", "properties": {"courses": {"type": "array", "items": {"$ref": "#/components/schemas/Course"}}}}}}},
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"}
+        }
+      },
+      "post": {
+        "summary": "新增课程",
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/CourseInput"}}}},
+        "responses": {
+          "201": {"description": "已创建", "content": {"application/json": {"schema": {"type": "object", "properties": {"course": {"$ref": "#/components/schemas/Course"}}}}}},
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"}
+        }
+      }
+    },
+    "/api/courses/{id}": {
+      "put": {
+        "summary": "局部更新课程",
+        "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/CoursePatch"}}}},
+        "responses": {
+          "200": {"description": "更新后的课程", "content": {"application/json": {"schema": {"type": "object", "properties": {"course": {"$ref": "#/components/schemas/Course"}}}}}},
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "404": {"$ref": "#/components/responses/NotFound"}
+        }
+      },
+      "delete": {
+        "summary": "删除课程",
+        "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+        "responses": {
+          "204": {"description": "已删除"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "404": {"$ref": "#/components/responses/NotFound"}
+        }
+      }
+    },
+    "/api/schedule": {
+      "put": {
+        "summary": "整表替换课程（id 重新生成）",
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["courses"], "properties": {"courses": {"type": "array", "items": {"$ref": "#/components/schemas/CourseInput"}}}}}}},
+        "responses": {
+          "200": {"description": "替换后的课程", "content": {"application/json": {"schema": {"type": "object", "properties": {"courses": {"type": "array", "items": {"$ref": "#/components/schemas/Course"}}}}}}},
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"}
+        }
+      }
+    },
+    "/api/push": {
+      "get": {
+        "summary": "投送列表与未读数",
+        "responses": {
+          "200": {"description": "列表", "content": {"application/json": {"schema": {"$ref": "#/components/schemas/PushSummary"}}}},
+          "401": {"$ref": "#/components/responses/Unauthorized"}
+        }
+      },
+      "delete": {
+        "summary": "清空投送",
+        "responses": {
+          "204": {"description": "已清空"},
+          "401": {"$ref": "#/components/responses/Unauthorized"}
+        }
+      }
+    },
+    "/api/push/text": {
+      "post": {
+        "summary": "投送文字",
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/TextPush"}}}},
+        "responses": {
+          "201": {"description": "已创建", "content": {"application/json": {"schema": {"type": "object", "properties": {"push": {"$ref": "#/components/schemas/Push"}, "unread": {"type": "integer"}}}}}},
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"}
+        }
+      }
+    },
+    "/api/push/image": {
+      "post": {
+        "summary": "投送图片",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {"schema": {"$ref": "#/components/schemas/ImagePush"}},
+            "multipart/form-data": {"schema": {"type": "object", "required": ["file"], "properties": {"file": {"type": "string", "format": "binary"}}}}
+          }
+        },
+        "responses": {
+          "201": {"description": "已创建", "content": {"application/json": {"schema": {"type": "object", "properties": {"push": {"$ref": "#/components/schemas/Push"}, "unread": {"type": "integer"}}}}}},
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "413": {"$ref": "#/components/responses/TooLarge"}
+        }
+      }
+    },
+    "/api/push/mixed": {
+      "post": {
+        "summary": "投送图文",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {"schema": {"$ref": "#/components/schemas/MixedPush"}},
+            "multipart/form-data": {"schema": {"type": "object", "required": ["file"], "properties": {"file": {"type": "string", "format": "binary"}, "title": {"type": "string"}, "body": {"type": "string"}}}}
+          }
+        },
+        "responses": {
+          "201": {"description": "已创建", "content": {"application/json": {"schema": {"type": "object", "properties": {"push": {"$ref": "#/components/schemas/Push"}, "unread": {"type": "integer"}}}}}},
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "413": {"$ref": "#/components/responses/TooLarge"}
+        }
+      }
+    },
+    "/api/push/{id}/read": {
+      "post": {
+        "summary": "标记已读",
+        "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+        "responses": {
+          "200": {"description": "已标记", "content": {"application/json": {"schema": {"type": "object", "properties": {"push": {"$ref": "#/components/schemas/Push"}, "unread": {"type": "integer"}}}}}},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "404": {"$ref": "#/components/responses/NotFound"}
+        }
+      }
+    },
+    "/api/push/{id}": {
+      "delete": {
+        "summary": "删除一条投送",
+        "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "string"}}],
+        "responses": {
+          "204": {"description": "已删除"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "404": {"$ref": "#/components/responses/NotFound"}
+        }
+      }
+    },
+    "/api/screen/mode": {
+      "post": {
+        "summary": "切换信息屏 / 看书模式",
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["mode"], "properties": {"mode": {"type": "string", "enum": ["info", "read"]}}}}}},
+        "responses": {
+          "200": {"description": "结果", "content": {"application/json": {"schema": {"type": "object", "properties": {"mode": {"type": "string"}, "switched": {"type": "boolean"}}}}}},
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"}
+        }
+      }
+    },
+    "/api/screen/page": {
+      "post": {
+        "summary": "切换信息屏页面",
+        "requestBody": {"required": true, "content": {"application/json": {"schema": {"type": "object", "required": ["page"], "properties": {"page": {"type": "string", "enum": ["home", "push"]}, "push_id": {"type": "string"}}}}}},
+        "responses": {
+          "200": {"description": "结果", "content": {"application/json": {"schema": {"type": "object", "properties": {"page": {"type": "string"}, "push_index": {"type": "integer"}}}}}},
+          "400": {"$ref": "#/components/responses/BadRequest"},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "404": {"$ref": "#/components/responses/NotFound"}
+        }
+      }
+    },
+    "/api/screen/refresh": {
+      "post": {
+        "summary": "立即渲染一帧",
+        "requestBody": {"required": false, "content": {"application/json": {"schema": {"type": "object", "properties": {"full": {"type": "boolean"}}}}}},
+        "responses": {
+          "200": {"description": "已排队", "content": {"application/json": {"schema": {"type": "object", "properties": {"ok": {"type": "boolean"}, "full": {"type": "boolean"}}}}}},
+          "401": {"$ref": "#/components/responses/Unauthorized"}
+        }
+      }
+    },
+    "/api/screen.png": {
+      "get": {
+        "summary": "最近一帧画面截图",
+        "responses": {
+          "200": {"description": "PNG", "content": {"image/png": {"schema": {"type": "string", "format": "binary"}}}},
+          "401": {"$ref": "#/components/responses/Unauthorized"},
+          "404": {"$ref": "#/components/responses/NotFound"}
+        }
+      }
+    },
+    "/api/openapi.json": {
+      "get": {
+        "summary": "本 OpenAPI 描述",
+        "responses": {
+          "200": {"description": "OpenAPI 3.1", "content": {"application/json": {"schema": {"type": "object"}}}},
+          "401": {"$ref": "#/components/responses/Unauthorized"}
+        }
+      }
+    }
+  }
+}
