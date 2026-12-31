@@ -5,6 +5,7 @@ set -eu
 
 BASE=${INFOSCREEN_BASE:-/mnt/us/infoscreen}
 MNT=$BASE/rootfs
+IMG=$BASE/alpine.img
 MOUNTS=${INFOSCREEN_MOUNTS:-/proc/mounts}
 DRY=0
 [ "${1:-}" = "--dry-run" ] && DRY=1

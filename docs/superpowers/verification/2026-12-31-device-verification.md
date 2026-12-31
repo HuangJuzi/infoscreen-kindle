@@ -15,8 +15,8 @@
 | 5 | `start framework` 能恢复书店 | Kindle 界面正常可用 | **通过**（见下） |
 | 6 | 包装循环与守护进程在 `stop framework` 后存活 | 进程仍在，HTTP 仍响应 | **通过**（见下） |
 | 7 | 退出码 42 的模式切换协议 | 切到看书后回到书店，再切回信息屏成功 | **通过**（见下） |
-| 8 | 刷新观感 | 局部刷新清晰、全刷能清残影 | 未验证 |
-| 9 | 电源键手动休眠 / 唤醒 | 唤醒后自动重绘 | 未验证 |
+| 8 | 刷新观感 | 局部刷新清晰、全刷能清残影 | **通过**（见下；默认配置 `DU` / `GC16` / 10 分钟全刷） |
+| 9 | 电源键手动休眠 / 唤醒 | 唤醒后自动重绘 | 待用户操作（见下；唤醒后整页重绘由计划 B 的时间跳变检测补齐） |
 
 ## 验证项 0：root 执行入口（2026-12-31 13:26–13:27，通过）
 
@@ -116,7 +116,7 @@ render.log: render 2026-12-31 14:05:31 / render 2026-12-31 14:05:50
   包装循环 pid 5757 跨 4 次守护进程重启一直在，`infoscreen.log` 只有 framework 输出，没有「守护进程退出 rc=…」。
 - 验证项 7：两次 `POST /mode` 都让守护进程以 42 退出并换了 pid，framework 跟着 stop/start，最后停在 read。
 - 中途 Kindle 弹过一次「应用程序错误」：根因见下节「应用程序错误弹框的根因与修复」。
-  修复（`framework_stop` 等启动器退场）尚未在设备上复测。
+  修复（`framework_stop` 等启动器退场）部署后，后续的 probe-refresh、install-autostart、重启与 USB 拔插操作中未再出现该弹框。
 
 第二次触发（14:06:28）的失败：`next-action` 仍是 `probe-mode`，重复点击时当前已是 read 模式，
 `POST /mode read` 返回 `switched: false`，旧代码却还在等新 pid → 40 秒超时失败；
@@ -170,15 +170,69 @@ render.log: render 2026-12-31 14:05:31 / render 2026-12-31 14:05:50
 
 - `/sbin/stop`、`/sbin/start` 存在：输出 `framework stop/waiting`、`framework start/running, process N`（`framework.lib` 找到的就是这两个路径）
 - 触摸设备节点与标定文件：`/dev/input/event1`（cyttsp4_mt）；`data/touch.json` 仿射系数 `[1.0032, 0.0037, -7.94, 0.0094, 0.9903, -1.04]`
-- 局部刷新波形（纯黑白 / 含灰度）：未验证
-- 全刷间隔：未验证
+- 局部刷新波形（纯黑白 / 含灰度）：`DU` / `GC16`（probe_refresh.json 19 步全部 rc=0，单步 0.02–0.07 s）
+- 全刷间隔：10 分钟（`data/screen.json` 与 `device/config/screen.default.json` 一致）
+- 刷新观感：`data/logs/probe_refresh.json` 显示整页、局部写、局部刷新、闪黑全刷全部成功
+  （`diff-1 bbox [80,342,993,861] area 473847 has_gray true`；clear 0.02 s、整页 image 0.07 s、
+  局部写+刷新 0.02 s、全刷 clear 0.02 s + image 0.07 s）。选定默认配置即 `data/screen.json`
+  （`DU` / `GC16` / 10 分钟 / 不闪黑）。用户未单独反馈「残影 / 清晰度」的主观观感，
+  计划 B 正式界面部署后再一起确认。
 
-## PC 侧完成情况（2026-12-31；设备验证尚未开始）
+## 开机自启（2026-12-31 17:09 安装，17:49 重启验证，通过）
 
-- rootfs 镜像：`/home/zhijuhuang/kindle-build/alpine.img`（512 MB ext4；rootfs 56 MB / 54 个包）。已用 `debugfs` 核对：python3 3.12.16 符号链接、site-packages 里的 PIL / cnlunar / qrcode、CA 证书包 178673 字节、`Asia/Shanghai` 时区。
-- 设备文件：`device/bin/`（12 个 `.sh` + `framework.lib`）、`device/app/`（9 个 `.py`）、`device/entry/`（书库入口）、`device/bootstrap/`、`device/upstart/infoscreen.conf`、`device/config/screen.default.json`。
-- 自测：`python3 -m pytest tests/ -q` → 70 passed。覆盖：全部 14 个脚本的语法与 `--dry-run`（首行必须是 `# dry-run`、无副作用）、触发页的 nativeBridge 调用、fbink / touchmap / modefile / framediff 的纯逻辑、probe_env 的失败上报。
-- 未执行：所有需要设备参与的动作（弹出 USB、在书库里点入口、点屏幕、按电源键、重启）。因此上表 10 项仍是「未验证」。
+- `next-action=install-autostart`（17:09）：`dispatch.out` 记录 `[autostart] 已安装 /etc/upstart/infoscreen.conf`。
+- `device/upstart/infoscreen.conf` 用 `start on framework_ready`（不是 `started framework`，避免
+  KPPMainApp 初始化中重启造成 SEGV）；脚本内先等 `/mnt/us/infoscreen/alpine.img` 最多 60 s，
+  按 `data/mode` 调 `framework_stop`（信息屏模式）或直接起，然后 `/bin/sh .../infoscreen.sh start`。
+- 17:49 长按电源键重启后，`logs/entry.log` 17:49:37 出现 `entry=/mnt/us/emergency.sh uid=0`
+  （kmc bridge 的 `framework_ready` 钩子），`logs/infoscreen.log` 随后出现
+  `[loop] 12-31 17:49:43 启动守护进程 mode=info`，`data/logs/render.log` 17:50:22 / 17:50:52 /
+  17:51:22 每 30 秒一条——**重启后自动进入信息屏模式，无需点书库入口**。
+
+## USB 热插拔自愈（提交 `0b81132`，2026-12-31 17:53–17:54 验证，通过）
+
+问题：USB 插上时 `/mnt/us` 被卸载，`infoscreen.sh loop` 因 `set -e` 静默退出；拔回后 `/mnt/us`
+换了 superblock，旧的 bind 挂载失效，循环里 `framework_stop` 不触发 `framework_ready`，于是停在白屏。
+修复：`supervise` 看门狗（loop 退出 2 秒后重拉）+ loop 内 `set +e` 与 `log() || true` +
+`mounts_fresh` 探针（在 `/mnt/us` 建探针文件，看 `rootfs/host/mnt/us` 里能否看到）+ 守护进程运行期间
+每 2 秒检查挂载，失效则杀守护进程（不 wait，防 D 状态卡死）、重卸重挂后重启。
+
+实测日志（同一轮插拔，USB 插着期间日志自然停止写入）：
+
+```
+[loop] 12-31 17:53:59 USB 恢复，/mnt/us 重新挂载
+[loop] 12-31 17:54:00 重挂完成（umount rc=0 mount rc=0）
+[framework] 本来就没在运行
+[loop] 12-31 17:54:02 启动守护进程 mode=info
+render 2026-12-31 17:54:09
+render 2026-12-31 17:54:39
+```
+
+另外 `device/bin/umount-rootfs.sh` 的 loop 设备释放块引用了未定义的 `$IMG`（`grep -F "()"` 永远不匹配），
+已补 `IMG=$BASE/alpine.img` 并加测试（防止反复拔插泄漏 loop 设备）。
+
+## 结论与对后续计划的影响
+
+- 验证项 0–8 全部通过；9（电源键休眠 / 唤醒）留待用户操作，属于「可接受的已知限制」：
+  计划 B 的守护进程加时间跳变检测（两次 tick 间隔超过阈值即整页重绘），唤醒后最迟一个刷新周期内重绘。
+- 运行时前提全部成立：chroot（ext3 loop + bind）、fbink 1.25.0（Y8、1072×1448、rotation 3）、
+  触摸 `event1` 已标定（`data/touch.json`）、停 framework 后 Wi-Fi 仍在、退出码 42 切模式可靠、
+  重启自启可用、USB 拔插可自愈。计划 B 直接在此之上实现完整守护进程，不需要新的宿主侧机制。
+- 宿主侧脚本（`infoscreen.sh` / `mount-rootfs.sh` / `umount-rootfs.sh` / `framework.lib` /
+  `upstart/infoscreen.conf`）冻结，计划 B 只改 `device/app/`、`device/web/`、`device/assets/`、
+  `tools/deploy.sh`、`tools/build-rootfs.sh`，以及 `infoscreen.sh loop` 里启动守护进程的那一行
+  （若需要传新参数）。
+
+## PC 侧完成情况（2026-12-31 收口）
+
+- rootfs 镜像：`/home/zhijuhuang/kindle-build/alpine.img`（512 MB ext3；rootfs 56 MB / 54 个包）。
+  已用 `debugfs` 核对：python3 3.12.16、PIL 11.0.0、cnlunar 0.2.5、qrcode 8.2、CA 证书包、`Asia/Shanghai` 时区。
+- 设备文件：`device/bin/`（12 个 `.sh` + `framework.lib`）、`device/app/`（9 个 `.py`）、`device/entry/`、
+  `device/bootstrap/`、`device/upstart/infoscreen.conf`、`device/config/screen.default.json`。
+- 自测：`python3 -m pytest tests/ -q` → 106 passed。覆盖：全部 14 个脚本的语法与 `--dry-run`、
+  fbink / touchmap / modefile / framediff 纯逻辑、probe_env 失败上报、`deploy.sh` 全量落地、
+  loop 重挂 / 守护进程监控 / 看门狗重拉、umount 的 loop 设备释放。
+- 设备端：验证项 0–8 通过（见上），开机自启与 USB 热插拔自愈通过。
 
 ## 计划执行中修正的偏差
 

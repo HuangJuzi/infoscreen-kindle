@@ -564,6 +564,40 @@ def test_umount_rootfs_tolerates_failures_with_lazy_fallback(tmp_path):
     assert f"normal {mnt}" in lines
 
 
+def test_umount_rootfs_detaches_image_loop_device(tmp_path):
+    """USB 拔插后要释放镜像占的 loop 设备，否则十几次后 loop 耗尽。"""
+    base = tmp_path / "infoscreen"
+    base.mkdir()
+    mounts_file = tmp_path / "mounts"
+    mounts_file.write_text("", encoding="utf-8")
+    log = tmp_path / "losetup.log"
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    (fake_bin / "losetup").write_text(
+        "#!/bin/sh\n"
+        f'if [ "$1" = -a ]; then\n'
+        f'  echo "/dev/loop1: [2049]:1234 ({base}/alpine.img)"\n'
+        f'  echo "/dev/loop0: [2049]:99 (/mnt/us/system/base-us.img)"\n'
+        f"  exit 0\n"
+        f"fi\n"
+        f'echo "$*" >> {log}\n',
+        encoding="utf-8",
+    )
+    (fake_bin / "losetup").chmod(0o755)
+    env = dict(os.environ)
+    env.update({
+        "INFOSCREEN_BASE": str(base),
+        "INFOSCREEN_MOUNTS": str(mounts_file),
+        "PATH": f"{fake_bin}:{env['PATH']}",
+    })
+    r = subprocess.run(
+        ["sh", str(ROOT / "device" / "bin" / "umount-rootfs.sh")],
+        capture_output=True, text=True, env=env,
+    )
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert log.read_text().splitlines() == ["-d /dev/loop1"]
+
+
 def test_mount_rootfs_rebinds_stale_bind_mounts(tmp_path):
     """USB 拔插后 /mnt/us 换了 superblock，旧 bind 挂载 st_dev 对不上，要卸掉重挂。"""
     base = tmp_path / "infoscreen"
