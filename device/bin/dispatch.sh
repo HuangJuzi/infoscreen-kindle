@@ -33,6 +33,7 @@ for action in $actions; do
     probe-touch) script=$BASE/bin/probe-touch.sh ;;
     probe-framework) script=$BASE/bin/probe-framework.sh ;;
     probe-refresh) script=$BASE/bin/probe-refresh.sh ;;
+    probe-mode) script=$BASE/bin/probe-mode.sh ;;
     diag) script=$BASE/bin/diag.sh ;;
     install-fbink-fallback) script=$BASE/bin/install-fbink-fallback.sh ;;
     install-autostart) script=$BASE/bin/install-autostart.sh; arg=install ;;

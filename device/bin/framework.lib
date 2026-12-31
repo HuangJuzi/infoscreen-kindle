@@ -23,3 +23,12 @@ framework_start() {
     echo "[framework] 找不到 start" >&2
   fi
 }
+
+# 在脚本退出时（无论成功、失败还是被 kill）保证把 framework 启回来。
+# 起因：probe-touch.py 超时返回 1，脚本 set -e 直接退出，framework 停在停止状态，
+# 屏幕永远停在「timeout 60s」，用户也没法再点书库入口。
+framework_restore_on_exit() {
+  # dry-run 时不能设 trap：退出时真的会去调 /sbin/start
+  if [ "${DRY:-0}" = 1 ]; then return 0; fi
+  trap 'framework_start' EXIT INT TERM
+}

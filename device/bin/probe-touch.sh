@@ -13,6 +13,7 @@ else
   [ "$DRY" = 1 ] || { echo "缺少 $BASE/bin/framework.lib" >&2; exit 1; }
   STOP_BIN=/sbin/stop
   START_BIN=/sbin/start
+  framework_restore_on_exit() { :; }
 fi
 
 run() {
@@ -24,6 +25,8 @@ run() {
 }
 
 [ "$DRY" = 1 ] && echo "# dry-run"
+
+framework_restore_on_exit
 
 run sh "$BASE/bin/mount-rootfs.sh"
 run framework_stop

@@ -69,6 +69,9 @@ start() {
     echo "[infoscreen] 已在运行 pid=$(cat "$PIDFILE")"
     return 0
   fi
+  # 重启后 rootfs 还没挂（probe 脚本都是自己挂的，包装循环之前没人管）；
+  # loop 里的 chroot-run 依赖挂载，所以在这里挂好再起循环。mount-rootfs.sh 是幂等的。
+  run sh "$BASE/bin/mount-rootfs.sh"
   run sh -c "setsid nohup sh $BASE/bin/infoscreen.sh loop >> $LOGFILE 2>&1 &"
   echo "[infoscreen] 已启动"
 }
