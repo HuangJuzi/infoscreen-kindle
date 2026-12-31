@@ -115,14 +115,46 @@ render.log: render 2026-12-31 14:05:31 / render 2026-12-31 14:05:50
 - 验证项 6：信息屏模式下 framework 已停，守护进程 pid 5888 / 6510 仍响应 `/healthz`；
   包装循环 pid 5757 跨 4 次守护进程重启一直在，`infoscreen.log` 只有 framework 输出，没有「守护进程退出 rc=…」。
 - 验证项 7：两次 `POST /mode` 都让守护进程以 42 退出并换了 pid，framework 跟着 stop/start，最后停在 read。
-- 中途 Kindle 弹过一次「应用程序错误」：停 framework 时正在前台的书库入口 app 被一起杀掉，
-  framework 回来时 Kindle 弹一次错误框，不影响结果，最后仍回到书库。
+- 中途 Kindle 弹过一次「应用程序错误」：根因见下节「应用程序错误弹框的根因与修复」。
+  修复（`framework_stop` 等启动器退场）尚未在设备上复测。
 
 第二次触发（14:06:28）的失败：`next-action` 仍是 `probe-mode`，重复点击时当前已是 read 模式，
 `POST /mode read` 返回 `switched: false`，旧代码却还在等新 pid → 40 秒超时失败；
 失败分支 `infoscreen.sh stop` 把包装循环停了，`framework_start` 又报 `start: Job is already running: framework`。
 已修：`probe_mode._switch` 在 `switched: false` 时只等模式确认、不等新 pid（重复执行不再报错）；
 `framework_start` 把 `already running` 当成功。修正后测试 79 passed。
+
+## 应用程序错误弹框的根因与修复
+
+从设备 `/tmp/crash7808.GzJon2/dmcc.9225/syslog.txt`（14:18 那次崩溃的报告）查出，
+全天共 3 次 `appmgrAppFailedFatal`（「应用程序错误」），是两类不同的触发：
+
+1. **13:27:22 `org.kindlemodding.emergency_launcher`**：书库里点 `infoscreen`（`.run_emergency` 条目），
+   emergency 启动器直接执行 `/bin/sh /mnt/us/emergency.sh`；`entry.sh` 按设计把 dispatch 丢到后台后立刻退出，
+   appmgrd 记 `executable_not_running:executable=/bin/sh /mnt/us/emergency.sh` → 弹框。
+2. **13:44:41 与 14:18:33 `com.lab126.KPPMainApp`**：从书库点「信息屏」后 1 秒内，
+   `sh_integration_launcher` 在前台、KPPMainApp 被 appmgrd 置为 `PAUSED`；
+   此时 `stop framework` 进来，KPPMainApp 在 `[Shutdown] call endApplicattion()` 之后 SIGABRT
+   （`stackdumpd: Process PID: ... received Aborted`），appmgrd 等不到 GO 完成
+   （`unable_to_send_go ... re-loading`）→ `default_alert_displayed` → `pillow show-system-alert:id=appmgrAppFailedFatal`。
+   触发路径：入口 → `entry.sh` → `dispatch.sh` → 几毫秒内 `infoscreen.sh start` 的 loop 或 `probe-mode` / `probe-refresh` 调 `framework_stop`。
+
+对照：14:05:19 `framework_ready` 时（KPPMainApp 刚起来、就是前台书库，没有启动器）停 framework 是干净的
+`init.exe: kppmainapp main process (5595) killed by TERM signal`，没有 `[Shutdown]` abort，也没有弹框。
+所以**不是**「停 framework 一定会弹框」，而是**不能在启动器还在前台时停**。
+
+附带发现：越狱的 kmc bridge 在每个 `framework_ready` 都会打印 `bridge:start:: starting bridge emergency script`
+并以 uid=0 自动执行 `/mnt/us/emergency.sh`（即 `entry.sh` → `dispatch.sh`），
+13:46 / 14:05 / 14:06 / 14:19 / 14:20 / 14:21 / 14:23 / 14:24 的 entry.log 都是它。
+另外 14:06:42 有一次 KPPMainApp SEGV（`undefined instruction`，发生在 framework 重启、KPPMainApp 还在初始化时），
+没有弹框，这也印证了 upstart 触发必须用 `framework_ready` 而不是 `started framework`。
+
+修复（提交 `663792a`、`c7d0325`，已部署到设备但未复测）：
+- 删除 `device/entry/infoscreen.run_emergency`；`tools/deploy.sh` 在部署时 `rm -f` 设备上旧的
+  `/mnt/us/documents/infoscreen.run_emergency`。`/mnt/us/emergency.sh` 保留（kmc bridge 用）。
+- `device/bin/framework.lib` 的 `framework_stop` 先轮询 `ps`，等 `sh_integration_launcher` 退场
+  （最多 `FRAMEWORK_STOP_WAIT=15` 秒），再多等 `FRAMEWORK_STOP_SETTLE=2` 秒才调 `stop`；
+  `framework_ready` 场景启动器本来就不在，只多 2 秒。upstart 的 `infoscreen.conf` 也改走 `framework_stop`。
 
 ## 一次事故与修正：probe_touch 超时后 framework 没拉回来
 
