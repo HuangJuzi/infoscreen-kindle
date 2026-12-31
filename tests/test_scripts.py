@@ -193,6 +193,8 @@ def test_upstart_conf_uses_verified_trigger():
     assert "infoscreen.sh start" in text
     assert "data/mode" in text
     assert "/sbin/stop framework" in text
+    # 不能 exec 常驻的 loop：否则作业一直 running，下次 framework_ready 被 upstart 跳过
+    assert "exec /bin/sh" not in text
 
 
 def test_local_ip_prefers_wlan0():
