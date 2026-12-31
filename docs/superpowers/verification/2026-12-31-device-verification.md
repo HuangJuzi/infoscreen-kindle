@@ -8,8 +8,8 @@
 | # | 验证 | 通过标准 | 结论 |
 |---|---|---|---|
 | 0 | 设备上能以 root 执行脚本的入口 | 能跑通一条 `sh` 命令 | **通过**（见下） |
-| 1 | chroot 能起来 | loop + ext3 + bind mount 成功，chroot 内 `import PIL` 通过 | 未验证（首次 ext4 失败，已换 ext3 重测） |
-| 2 | chroot 内能调 fbink | 用宿主 loader 跑通一次 `fbink -g` 画图 | 未验证 |
+| 1 | chroot 能起来 | loop + ext3 + bind mount 成功，chroot 内 `import PIL` 通过 | **通过**（见下） |
+| 2 | chroot 内能调 fbink | 用宿主 loader 跑通一次 `fbink -g` 画图 | **通过**（见下；注意点：`/data` 的 PNG 用 PIL 默认字体画不出汉字） |
 | 3 | `stop framework` 后触摸可读 | 能读到坐标并完成标定，写出 `data/touch.json` | 未验证 |
 | 4 | `stop framework` 后 Wi-Fi 仍连 | 设备能 ping 通网关并访问外网 | 未验证 |
 | 5 | `start framework` 能恢复书店 | Kindle 界面正常可用 | 未验证 |
@@ -57,6 +57,29 @@ mount: unknown filesystem type 'ext4'
 
 修正：`tools/build-rootfs.sh` 改用 `mkfs.ext3`，`mount-rootfs.sh` 显式 `mount -t ext3 -o loop`；
 重新生成 `alpine.img`（512 MB，ext3，`has_journal ext_attr resize_inode dir_index filetype sparse_super large_file`）并部署。
+
+## 验证项 1：chroot 与 Python 环境（2026-12-31 13:41，通过）
+
+`probe_env.json` 八项全 ok：
+
+```
+python         ok    3.12.16
+pil            ok    Pillow 11.0.0, Image.new 4x4
+cnlunar        ok    cnlunar ok, 2026-12-31 -> 丙午 冬月大廿三 星期四
+qrcode         ok    qrcode ok, 330x330
+fbink          ok    exists
+data_writable  ok    writable
+app_dir        ok    exists
+tz             ok    CST 2026-12-31 13:41:44
+```
+
+## 验证项 2：chroot 内调用 fbink（2026-12-31 13:41，通过）
+
+`probe_fbink.json` 六步全部 `rc: 0`（clear / full-image / region-write / DU / region-write-2 / GC16），
+fbink 1.25.0 识别出 `Kindle PaperWhite 3 (0G1 -> 0x201 => Muscat on Wario)`、`1072x1448, 8bpp`、
+`Framebuffer pixel format: Y8`、`line length: 1088`。人眼确认：整屏测试图出来了，黑白块和灰块都在
+（屏上看到的灰块就是 8 个色块里 `fill=128` 那 4 个）。中文没出现是因为 `probe_fbink.py` 用的是
+PIL 默认位图字体，只画了英文——**不是渲染问题**，正式界面会带中文字体。
 
 ## 标定与选择记录
 
