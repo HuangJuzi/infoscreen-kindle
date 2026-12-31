@@ -1,12 +1,16 @@
 # 由各脚本 source：定位 stop / start 的绝对路径，提供 framework_stop / framework_start。
-STOP_BIN=""
-START_BIN=""
-for p in /sbin/stop /usr/sbin/stop /bin/stop /usr/bin/stop; do
-  if [ -x "$p" ]; then STOP_BIN=$p; break; fi
-done
-for p in /sbin/start /usr/sbin/start /bin/start /usr/bin/start; do
-  if [ -x "$p" ]; then START_BIN=$p; break; fi
-done
+STOP_BIN=${INFOSCREEN_STOP_BIN:-}
+START_BIN=${INFOSCREEN_START_BIN:-}
+if [ -z "$STOP_BIN" ]; then
+  for p in /sbin/stop /usr/sbin/stop /bin/stop /usr/bin/stop; do
+    if [ -x "$p" ]; then STOP_BIN=$p; break; fi
+  done
+fi
+if [ -z "$START_BIN" ]; then
+  for p in /sbin/start /usr/sbin/start /bin/start /usr/bin/start; do
+    if [ -x "$p" ]; then START_BIN=$p; break; fi
+  done
+fi
 
 framework_stop() {
   if [ -n "$STOP_BIN" ]; then
@@ -18,7 +22,15 @@ framework_stop() {
 
 framework_start() {
   if [ -n "$START_BIN" ]; then
-    "$START_BIN" framework || echo "[framework] start 失败" >&2
+    out=$("$START_BIN" framework 2>&1) && { echo "$out"; return 0; }
+    case "$out" in
+      *"already running"*)
+        # framework 本来就在跑（比如 probe-mode 失败收尾时）——不是错误
+        echo "[framework] 已在运行" ;;
+      *)
+        echo "$out" >&2
+        echo "[framework] start 失败" >&2 ;;
+    esac
   else
     echo "[framework] 找不到 start" >&2
   fi

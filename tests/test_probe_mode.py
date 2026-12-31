@@ -69,3 +69,17 @@ def test_reports_failure_when_daemon_never_listens(monkeypatch, tmp_path):
     data = json.loads((tmp_path / "probe_mode.json").read_text(encoding="utf-8"))
     assert data["ok"] is False
     assert "没在监听" in data["error"]
+
+
+def test_rerun_when_already_in_read_is_not_an_error(monkeypatch, tmp_path):
+    """重复点书库入口时第一次「切到 read」是空操作，不该报「没等到新守护进程」。"""
+    d = FakeDaemon(mode="read", pid=6528)
+    rc, data = run_with(d, monkeypatch, tmp_path)
+    assert rc == 0
+    assert data["ok"] is True
+    assert data["steps"][1] == {"step": "post-read", "resp": {"mode": "read", "switched": False}}
+    # read 没切 → info 切了 → read 切了
+    posts = [c for c in d.calls if c[0] == "POST"]
+    assert posts == [("POST", "read"), ("POST", "info"), ("POST", "read")]
+    assert d.mode == "read"
+    assert d.pid == 6530

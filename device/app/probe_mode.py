@@ -67,6 +67,22 @@ def _recover(before_pid):
         return {"error": "%s: %s" % (type(exc).__name__, exc)}
 
 
+def _switch(target, before):
+    """POST 目标模式并等它生效；已经是目标模式（switched=False）时不等新 pid。
+
+    这样 probe-mode 可以重复执行：重复点书库入口时第一次「切到 read」是空操作，
+    不应该因为等不到新进程就报错。
+    """
+    post = _post_mode(target)
+    if post.get("switched"):
+        h = _wait(lambda x: x.get("mode") == target and x.get("pid") != before.get("pid"))
+        ok = isinstance(h, dict) and h.get("mode") == target and h.get("pid") != before.get("pid")
+    else:
+        h = _wait(lambda x: x.get("mode") == target)
+        ok = isinstance(h, dict) and h.get("mode") == target
+    return post, h, ok
+
+
 def main():
     steps = []
     result = {"steps": steps, "ok": False}
@@ -81,7 +97,7 @@ def main():
 
     for target in ("read", "info"):
         try:
-            post = _post_mode(target)
+            post, h, ok = _switch(target, before)
         except (urllib.error.URLError, OSError) as exc:
             result["error"] = "POST /mode %s 失败：%s: %s" % (
                 target, type(exc).__name__, exc
@@ -89,9 +105,8 @@ def main():
             _write(result)
             return 1
         steps.append({"step": "post-" + target, "resp": post})
-        h = _wait(lambda x: x.get("mode") == target and x.get("pid") != before.get("pid"))
         steps.append({"step": "wait-" + target, "resp": h})
-        if not (isinstance(h, dict) and h.get("mode") == target and h.get("pid") != before.get("pid")):
+        if not ok:
             result["error"] = "切到 %s 后没等到新守护进程" % target
             if target == "info":
                 result["recover"] = _recover(before.get("pid"))
@@ -103,9 +118,8 @@ def main():
 
     # 回到 read：framework 启回来，Kindle 界面在前台
     try:
-        post = _post_mode("read")
+        post, final, _ok = _switch("read", before)
         steps.append({"step": "post-read-final", "resp": post})
-        final = _wait(lambda x: x.get("mode") == "read" and x.get("pid") != before.get("pid"))
     except (urllib.error.URLError, OSError) as exc:
         final = {"error": "%s: %s" % (type(exc).__name__, exc)}
     steps.append({"step": "wait-read-final", "resp": final})

@@ -12,9 +12,9 @@
 | 2 | chroot 内能调 fbink | 用宿主 loader 跑通一次 `fbink -g` 画图 | **通过**（见下；注意点：`/data` 的 PNG 用 PIL 默认字体画不出汉字） |
 | 3 | `stop framework` 后触摸可读 | 能读到坐标并完成标定，写出 `data/touch.json` | **通过**（见下） |
 | 4 | `stop framework` 后 Wi-Fi 仍连 | 设备能 ping 通网关并访问外网 | **通过**（见下） |
-| 5 | `start framework` 能恢复书店 | Kindle 界面正常可用 | 待重测（第一次通过；第二次因超时 bug 停在停 framework 状态，已修） |
-| 6 | 包装循环与守护进程在 `stop framework` 后存活 | 进程仍在，HTTP 仍响应 | 前半通过（哨兵存活）；包装循环待测 |
-| 7 | 退出码 42 的模式切换协议 | 切到看书后回到书店，再切回信息屏成功 | 未验证 |
+| 5 | `start framework` 能恢复书店 | Kindle 界面正常可用 | **通过**（见下） |
+| 6 | 包装循环与守护进程在 `stop framework` 后存活 | 进程仍在，HTTP 仍响应 | **通过**（见下） |
+| 7 | 退出码 42 的模式切换协议 | 切到看书后回到书店，再切回信息屏成功 | **通过**（见下） |
 | 8 | 刷新观感 | 局部刷新清晰、全刷能清残影 | 未验证 |
 | 9 | 电源键手动休眠 / 唤醒 | 唤醒后自动重绘 | 未验证 |
 
@@ -99,6 +99,31 @@ affine: [1.0032, 0.0037, -7.94, 0.0094, 0.9903, -1.04]
 `logs/probe_framework.txt`：停 framework 前后 `wlan0` 都是 `172.29.243.170/24`、默认网关 `172.29.243.62`，
 `ping 223.5.5.5` 前后各 2 包 0% 丢包（停后 36–62 ms）。
 
+## 验证项 5 / 6 / 7：probe-mode（2026-12-31 14:05–14:06，通过）
+
+重启后点书库入口，`next-action=probe-mode`。`data/logs/probe_mode.json`：`ok: true`，四步全部切成功：
+
+```
+healthz-before   mode=info  pid=5888
+post-read        switched=true  → wait-read   mode=read  pid=5933   (framework start/running, process 5931)
+post-info        switched=true  → wait-info   mode=info  pid=6510   (framework stop/waiting)
+post-read-final  switched=true  → wait-read-final  mode=read  pid=6528  (framework start/running, process 6526)
+render.log: render 2026-12-31 14:05:31 / render 2026-12-31 14:05:50
+```
+
+- 验证项 5：`start framework` 后人眼确认回到书库，书库可正常操作。
+- 验证项 6：信息屏模式下 framework 已停，守护进程 pid 5888 / 6510 仍响应 `/healthz`；
+  包装循环 pid 5757 跨 4 次守护进程重启一直在，`infoscreen.log` 只有 framework 输出，没有「守护进程退出 rc=…」。
+- 验证项 7：两次 `POST /mode` 都让守护进程以 42 退出并换了 pid，framework 跟着 stop/start，最后停在 read。
+- 中途 Kindle 弹过一次「应用程序错误」：停 framework 时正在前台的书库入口 app 被一起杀掉，
+  framework 回来时 Kindle 弹一次错误框，不影响结果，最后仍回到书库。
+
+第二次触发（14:06:28）的失败：`next-action` 仍是 `probe-mode`，重复点击时当前已是 read 模式，
+`POST /mode read` 返回 `switched: false`，旧代码却还在等新 pid → 40 秒超时失败；
+失败分支 `infoscreen.sh stop` 把包装循环停了，`framework_start` 又报 `start: Job is already running: framework`。
+已修：`probe_mode._switch` 在 `switched: false` 时只等模式确认、不等新 pid（重复执行不再报错）；
+`framework_start` 把 `already running` 当成功。修正后测试 79 passed。
+
 ## 一次事故与修正：probe_touch 超时后 framework 没拉回来
 
 第二次点书库入口（13:46:22）又跑了一遍 `probe-touch`（`next-action` 里还是它），
@@ -111,7 +136,7 @@ affine: [1.0032, 0.0037, -7.94, 0.0094, 0.9903, -1.04]
 
 ## 标定与选择记录
 
-- `/sbin/stop`、`/sbin/start` 是否存在：未验证
+- `/sbin/stop`、`/sbin/start` 存在：输出 `framework stop/waiting`、`framework start/running, process N`（`framework.lib` 找到的就是这两个路径）
 - 触摸设备节点与标定文件：`/dev/input/event1`（cyttsp4_mt）；`data/touch.json` 仿射系数 `[1.0032, 0.0037, -7.94, 0.0094, 0.9903, -1.04]`
 - 局部刷新波形（纯黑白 / 含灰度）：未验证
 - 全刷间隔：未验证
@@ -157,7 +182,7 @@ affine: [1.0032, 0.0037, -7.94, 0.0094, 0.9903, -1.04]
 | 3 | `next-action=probe-fbink`（看屏幕） | `data/logs/probe_fbink.json` | 2 |
 | 4 | `next-action=probe-touch`（按左上→右上→右下→左下点 4 个圆圈，再随便点 3 下） | `data/logs/probe_touch.json`、`data/touch.json` | 3 |
 | 5 | `next-action=probe-framework`（约 70 秒，最后应自己回到 Kindle 界面） | `logs/probe_framework.txt` | 4、5、6 前半 |
-| 6 | 先长按电源键约 20 秒重启 Kindle（事故后 framework 停在停止状态，书库入口点不了）；重启后 `next-action=probe-mode`（内部：`infoscreen.sh start` → 本机 HTTP `info→read→info→read`，结束停在 read） | `data/logs/probe_mode.json`、`data/logs/render.log`、`logs/infoscreen.log` | 5、6、7 |
+| 6 | `next-action=probe-mode`（内部：`infoscreen.sh start` → 本机 HTTP `info→read→info→read`，结束停在 read） | `data/logs/probe_mode.json`、`data/logs/render.log`、`logs/infoscreen.log` | 5、6、7（已完成） |
 | 7 | 先 `POST /mode {"mode":"read"}` 把 framework 叫回来（信息屏模式下浏览器已经没了），再 `next-action=probe-refresh`（全程盯屏幕约 30 秒） | `data/logs/probe_refresh.json`；把选定的配置拷到 `data/screen.json` | 8 |
 | 8 | `data/mode=info` + `next-action=start`，然后短按电源键休眠 3 分钟、再按一次唤醒 | `data/logs/render.log` | 9 |
 | 9 | `POST /mode {"mode":"read"}` → `next-action=install-autostart` → 确认日志 → `data/mode=info` + `next-action=start` → 长按电源键重启 | 重启后屏幕是否自动变成测试图、`data/logs/addr.txt`、`curl /healthz` | 开机自启一节 |
