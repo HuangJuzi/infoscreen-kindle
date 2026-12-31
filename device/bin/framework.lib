@@ -1,0 +1,25 @@
+# 由各脚本 source：定位 stop / start 的绝对路径，提供 framework_stop / framework_start。
+STOP_BIN=""
+START_BIN=""
+for p in /sbin/stop /usr/sbin/stop /bin/stop /usr/bin/stop; do
+  if [ -x "$p" ]; then STOP_BIN=$p; break; fi
+done
+for p in /sbin/start /usr/sbin/start /bin/start /usr/bin/start; do
+  if [ -x "$p" ]; then START_BIN=$p; break; fi
+done
+
+framework_stop() {
+  if [ -n "$STOP_BIN" ]; then
+    "$STOP_BIN" framework || echo "[framework] stop 失败（继续）" >&2
+  else
+    echo "[framework] 找不到 stop" >&2
+  fi
+}
+
+framework_start() {
+  if [ -n "$START_BIN" ]; then
+    "$START_BIN" framework || echo "[framework] start 失败" >&2
+  else
+    echo "[framework] 找不到 start" >&2
+  fi
+}
