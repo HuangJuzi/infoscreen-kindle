@@ -12,7 +12,36 @@ if [ -z "$START_BIN" ]; then
   done
 fi
 
+# 停 framework 前先等书库入口的启动器退场。
+# 实测（syslog 13:44:41 / 14:18:33）：从书库点「信息屏」后 1 秒内，
+# tech.hackerdude.shell_integration.launcher 在前台、KPPMainApp 被 PAUSED；
+# 此时 stop framework 会让 KPPMainApp 在 shutdown 里 SIGABRT，appmgrd 收不到 GO 完成，
+# 弹「应用程序错误」。而 14:05:22 在 framework_ready（KPPMainApp 就是前台）时 stop 是干净的 TERM。
+# 启动器在入口脚本退出后约 1 秒消失，KPPMainApp 随后约 1 秒回到前台，所以再多等 settle 秒。
+FRAMEWORK_STOP_WAIT=${FRAMEWORK_STOP_WAIT:-15}
+FRAMEWORK_STOP_SETTLE=${FRAMEWORK_STOP_SETTLE:-2}
+
+launcher_running() {
+  ps 2>/dev/null | grep -q "[s]h_integration"
+}
+
+wait_framework_stop_safe() {
+  if [ "${DRY:-0}" = 1 ] || [ "${FRAMEWORK_STOP_WAIT:-15}" = 0 ]; then
+    return 0
+  fi
+  i=0
+  while [ "$i" -lt "$FRAMEWORK_STOP_WAIT" ] && launcher_running; do
+    sleep 1
+    i=$((i + 1))
+  done
+  if launcher_running; then
+    echo "[framework] 启动器等 ${FRAMEWORK_STOP_WAIT}s 仍未退出，继续 stop" >&2
+  fi
+  sleep "$FRAMEWORK_STOP_SETTLE"
+}
+
 framework_stop() {
+  wait_framework_stop_safe
   if [ -n "$STOP_BIN" ]; then
     "$STOP_BIN" framework || echo "[framework] stop 失败（继续）" >&2
   else

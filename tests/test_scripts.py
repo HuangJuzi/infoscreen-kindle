@@ -16,7 +16,6 @@ SCRIPTS = sorted(
 # device/entry/ 下的文件不走 infoscreen/，而是落到 userstore 根目录和书库
 ENTRY_TARGETS = {
     "entry/entry.sh": ["documents/infoscreen.sh", "emergency.sh", "RUNME.sh"],
-    "entry/infoscreen.run_emergency": ["documents/infoscreen.run_emergency"],
 }
 
 
@@ -94,6 +93,8 @@ def test_deploy_copies_every_device_file(tmp_path):
         else:
             for target in targets:
                 assert (usb / target).exists(), target
+    # .run_emergency 书库条目点一次弹一次「应用程序错误」，deploy 要把它清掉
+    assert not (usb / "documents" / "infoscreen.run_emergency").exists()
     assert (dst / "data" / "logs").is_dir()
     assert (dst / "logs").is_dir()
     assert (dst / "push").is_dir()
@@ -192,7 +193,8 @@ def test_upstart_conf_uses_verified_trigger():
     assert "start on framework_ready" in text
     assert "infoscreen.sh start" in text
     assert "data/mode" in text
-    assert "/sbin/stop framework" in text
+    assert "framework_stop" in text
+    assert "framework.lib" in text
     # 不能 exec 常驻的 loop：否则作业一直 running，下次 framework_ready 被 upstart 跳过
     assert "exec /bin/sh" not in text
 
@@ -229,3 +231,49 @@ def test_dispatch_puts_failed_action_back(tmp_path):
     assert r.returncode != 0
     assert "ran-fbink" not in r.stdout
     assert (base / "data" / "next-action").read_text(encoding="utf-8").split() == ["probe-env", "probe-fbink"]
+
+
+def test_framework_stop_waits_for_library_launcher(tmp_path):
+    """书库入口触发时，stop framework 必须等 sh_integration 启动器退场。
+
+    实测 13:44:41 / 14:18:33：从书库点「信息屏」后 1 秒内停 framework，
+    KPPMainApp 还在 PAUSED（启动器在前台），shutdown 里 SIGABRT，弹「应用程序错误」。
+    framework_stop 在调用 stop 之前要轮询 ps，等 [s]h_integration 消失后再 settle。
+    """
+    lib = (ROOT / "device" / "bin" / "framework.lib").read_text(encoding="utf-8")
+    assert "[s]h_integration" in lib
+    assert "wait_framework_stop_safe" in lib
+    stop_fn = lib[lib.index("framework_stop()"):]
+    stop_fn = stop_fn[: stop_fn.index("framework_start()")]
+    assert "wait_framework_stop_safe" in stop_fn
+
+    # 行为：启动器一开始在，1 秒后消失，stop 必须发生在它消失之后
+    log = tmp_path / "calls.log"
+    fake_ps = tmp_path / "ps"
+    # 第一次 ps 看到启动器，之后看不到
+    fake_ps.write_text(
+        "#!/bin/sh\n"
+        f"if [ ! -f {tmp_path}/seen ]; then touch {tmp_path}/seen; echo 'tech.hackerdude.shell_integration.launcher'; exit 0; fi\n"
+        "exit 0\n",
+        encoding="utf-8",
+    )
+    fake_ps.chmod(0o755)
+    fake_stop = tmp_path / "stop"
+    fake_stop.write_text(f"#!/bin/sh\necho stopped >> {log}\n", encoding="utf-8")
+    fake_stop.chmod(0o755)
+    env = dict(os.environ)
+    env.update({
+        "PATH": f"{tmp_path}:{env['PATH']}",
+        "FRAMEWORK_STOP_WAIT": "5",
+        "FRAMEWORK_STOP_SETTLE": "0",
+        "INFOSCREEN_STOP_BIN": str(fake_stop),
+        "INFOSCREEN_START_BIN": "/bin/true",
+    })
+    r = subprocess.run(
+        ["sh", "-c", f". {ROOT}/device/bin/framework.lib; framework_stop"],
+        capture_output=True, text=True, env=env,
+    )
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert log.read_text(encoding="utf-8").strip() == "stopped"
+    # 启动器在的时候绝不能调 stop
+    assert not r.stderr.startswith("stopped")

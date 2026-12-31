@@ -6,8 +6,10 @@
 #
 # 设备上有三条路都会跑到这份脚本（deploy.sh 把它拷到三个位置）：
 #   1. /mnt/us/documents/infoscreen.sh  —— sh_integration 脚本条目，书库里显示为「信息屏」
-#   2. /mnt/us/emergency.sh             —— .run_emergency 启动器的固定目标（超时 600 秒）
+#   2. /mnt/us/emergency.sh             —— kmc bridge 在 framework_ready 时自动跑它（uid=0）
 #   3. /mnt/us/RUNME.sh                 —— 老式 ;log runme（5.12.2 以后原生已失效，留着不花钱）
+# 注意：不要把它挂成 .run_emergency 书库条目——emergency 启动器直接执行 /bin/sh emergency.sh，
+# 脚本立刻退出会被 appmgrd 判成 executable_not_running 并弹「应用程序错误」。
 #
 # 两个必须注意的点：
 #   * 实测两种入口身份不同：sh_integration（documents/infoscreen.sh）已经是 uid=0；

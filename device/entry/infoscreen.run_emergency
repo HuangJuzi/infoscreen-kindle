@@ -1,4 +1,0 @@
-这个文件只是「书库里的一个可点条目」，内容无所谓。
-越狱装的 emergency 启动器看到扩展名 .run_emergency，就会执行：
-    /bin/sh /mnt/us/emergency.sh
-（emergency.sh 和 documents/infoscreen.sh 是同一份 entry.sh）

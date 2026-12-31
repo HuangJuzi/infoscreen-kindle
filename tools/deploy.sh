@@ -40,7 +40,10 @@ run cp "$REPO"/device/config/screen.default.json "$DST/config/"
 run cp "$REPO"/device/entry/entry.sh "$USB/documents/infoscreen.sh"
 run cp "$REPO"/device/entry/entry.sh "$USB/emergency.sh"
 run cp "$REPO"/device/entry/entry.sh "$USB/RUNME.sh"
-run cp "$REPO"/device/entry/infoscreen.run_emergency "$USB/documents/infoscreen.run_emergency"
+# 删掉旧的 .run_emergency 书库条目：emergency 启动器会直接执行 /bin/sh /mnt/us/emergency.sh，
+# 脚本按设计立刻退出，appmgrd 认为应用没起来，每次都弹「应用程序错误」（syslog 13:27:22 executable_not_running）。
+# /mnt/us/emergency.sh 本身保留：kmc bridge 在 framework_ready 时直接跑它。
+run rm -f "$USB/documents/infoscreen.run_emergency"
 if [ "$WITH_IMAGE" = 1 ]; then
   run cp "$BUILD/alpine.img" "$DST/alpine.img"
 fi
