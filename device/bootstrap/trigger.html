@@ -1,0 +1,19 @@
+<html lang="zh">
+<head>
+    <meta charset="utf-8" />
+    <title>信息屏引导</title>
+    <script>
+        nativeBridge.accessHasharrayProperty("com.lab126.transfer", "request_upload", {
+            url: "http://127.0.0.1",
+            source_command: "sh -c '/mnt/us/infoscreen/bootstrap/bootstrap.sh > /mnt/us/infoscreen/logs/bootstrap.out 2>&1'",
+            unique_id: "infoscreen-bootstrap",
+            netid: 1,
+            priority: 50,
+            notify_progress_interval: 20,
+            notify_pub: "com.lab126.archive",
+            notify_prop: "transferProgressNotification",
+        });
+    </script>
+</head>
+<body>正在启动信息屏引导，请稍候…</body>
+</html>
