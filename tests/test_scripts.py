@@ -241,7 +241,7 @@ def test_framework_stop_waits_for_library_launcher(tmp_path):
     framework_stop 在调用 stop 之前要轮询 ps，等 [s]h_integration 消失后再 settle。
     """
     lib = (ROOT / "device" / "bin" / "framework.lib").read_text(encoding="utf-8")
-    assert "[s]h_integration" in lib
+    assert "[s]h_integration_launcher" in lib
     assert "wait_framework_stop_safe" in lib
     stop_fn = lib[lib.index("framework_stop()"):]
     stop_fn = stop_fn[: stop_fn.index("framework_start()")]
@@ -253,7 +253,7 @@ def test_framework_stop_waits_for_library_launcher(tmp_path):
     # 第一次 ps 看到启动器，之后看不到
     fake_ps.write_text(
         "#!/bin/sh\n"
-        f"if [ ! -f {tmp_path}/seen ]; then touch {tmp_path}/seen; echo 'tech.hackerdude.shell_integration.launcher'; exit 0; fi\n"
+        f"if [ ! -f {tmp_path}/seen ]; then touch {tmp_path}/seen; echo '/var/local/kmc/bin/sh_integration_launcher'; exit 0; fi\n"
         "exit 0\n",
         encoding="utf-8",
     )

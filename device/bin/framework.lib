@@ -22,7 +22,8 @@ FRAMEWORK_STOP_WAIT=${FRAMEWORK_STOP_WAIT:-15}
 FRAMEWORK_STOP_SETTLE=${FRAMEWORK_STOP_SETTLE:-2}
 
 launcher_running() {
-  ps 2>/dev/null | grep -q "[s]h_integration"
+  # 进程名是 sh_integration_launcher（按命令名匹配，不会误中 entry.sh 自己）
+  ps 2>/dev/null | grep -q "[s]h_integration_launcher"
 }
 
 wait_framework_stop_safe() {
