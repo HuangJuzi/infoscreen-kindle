@@ -277,3 +277,24 @@ def test_framework_stop_waits_for_library_launcher(tmp_path):
     assert log.read_text(encoding="utf-8").strip() == "stopped"
     # 启动器在的时候绝不能调 stop
     assert not r.stderr.startswith("stopped")
+
+
+def test_framework_stop_tolerates_already_stopped(tmp_path):
+    """upstart 已经停过 framework 时，loop 再停会得到 Unknown instance，不应报错。"""
+    fake_stop = tmp_path / "stop"
+    fake_stop.write_text("#!/bin/sh\necho 'stop: Unknown instance: ' >&2\nexit 1\n", encoding="utf-8")
+    fake_stop.chmod(0o755)
+    env = dict(os.environ)
+    env.update({
+        "FRAMEWORK_STOP_WAIT": "0",
+        "FRAMEWORK_STOP_SETTLE": "0",
+        "INFOSCREEN_STOP_BIN": str(fake_stop),
+        "INFOSCREEN_START_BIN": "/bin/true",
+    })
+    r = subprocess.run(
+        ["sh", "-c", f". {ROOT}/device/bin/framework.lib; framework_stop"],
+        capture_output=True, text=True, env=env,
+    )
+    assert r.returncode == 0
+    assert "stop 失败" not in r.stderr
+    assert "本来就没在运行" in r.stdout

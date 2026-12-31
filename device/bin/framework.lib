@@ -44,7 +44,15 @@ wait_framework_stop_safe() {
 framework_stop() {
   wait_framework_stop_safe
   if [ -n "$STOP_BIN" ]; then
-    "$STOP_BIN" framework || echo "[framework] stop 失败（继续）" >&2
+    out=$("$STOP_BIN" framework 2>&1) && { echo "$out"; return 0; }
+    case "$out" in
+      *"Unknown instance"*)
+        # upstart 任务已经不在运行（比如开机自启刚停过）——不是错误
+        echo "[framework] 本来就没在运行" ;;
+      *)
+        echo "$out" >&2
+        echo "[framework] stop 失败（继续）" >&2 ;;
+    esac
   else
     echo "[framework] 找不到 stop" >&2
   fi
