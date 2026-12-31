@@ -518,7 +518,7 @@ def test_infoscreen_start_dry_run_cleans_before_mounting(tmp_path):
         out = r.stdout
         assert out.splitlines()[0] == "# dry-run"
         assert f"# dry-run: kill {stale.pid}" in out
-        assert out.index("umount-rootfs.sh") < out.index("mount-rootfs.sh") < out.index("infoscreen.sh loop")
+        assert out.index("umount-rootfs.sh") < out.index("mount-rootfs.sh") < out.index("infoscreen.sh supervise")
     finally:
         stale.kill()
 
@@ -741,6 +741,38 @@ def test_infoscreen_start_continues_when_pending_action_fails(tmp_path):
         )
         assert r.returncode == 0, r.stdout + r.stderr
         assert _wait_for(daemon_started.exists)
+    finally:
+        subprocess.run(
+            ["sh", str(base / "bin" / "infoscreen.sh"), "stop"],
+            capture_output=True, text=True, env=env,
+        )
+
+
+def test_supervise_restarts_loop_after_it_dies(tmp_path):
+    """loop 万一被意外杀掉（USB 插拔时最怕这个），看门狗 2 秒后重新拉起。"""
+    base, calls, daemon_started = _fake_infoscreen_base(tmp_path)
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    (fake_bin / "ps").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    (fake_bin / "ps").chmod(0o755)
+    env = _start_env(base, tmp_path, {"PATH": f"{fake_bin}:{os.environ['PATH']}"})
+    try:
+        r = subprocess.run(
+            ["sh", str(base / "bin" / "infoscreen.sh"), "start"],
+            capture_output=True, text=True, env=env,
+        )
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert _wait_for(lambda: (base / "run" / "supervisor.pid").exists())
+        assert _wait_for(lambda: (base / "run" / "infoscreen.pid").exists())
+        first_loop = int((base / "run" / "infoscreen.pid").read_text().strip())
+        os.kill(first_loop, 9)
+        assert _wait_for(
+            lambda: (base / "run" / "infoscreen.pid").exists()
+            and int((base / "run" / "infoscreen.pid").read_text().strip()) != first_loop,
+            timeout=10,
+        )
+        # 新 loop 也把守护进程起起来了
+        assert _wait_for(daemon_started.exists, timeout=10)
     finally:
         subprocess.run(
             ["sh", str(base / "bin" / "infoscreen.sh"), "stop"],

@@ -3,12 +3,13 @@
 # 守护进程以 42 退出时翻转模式并重启。
 # 用法：
 #   sh /mnt/us/infoscreen/bin/infoscreen.sh start|stop|status [--dry-run]
-#   sh /mnt/us/infoscreen/bin/infoscreen.sh loop [--dry-run]   （内部使用）
+#   sh /mnt/us/infoscreen/bin/infoscreen.sh supervise|loop   （内部使用）
 set -eu
 
 BASE=${INFOSCREEN_BASE:-/mnt/us/infoscreen}
 RUN=$BASE/run
 PIDFILE=$RUN/infoscreen.pid
+SUPERVISORPID=$RUN/supervisor.pid
 DAEMONPID=$RUN/daemon.pid
 MODEFILE=$BASE/data/mode
 LOGFILE=$BASE/logs/infoscreen.log
@@ -38,6 +39,12 @@ run() {
   else
     "$@"
   fi
+}
+
+# loop/supervise 内部写日志：/mnt/us 不在时静默失败，绝不能因此退出
+log() {
+  [ "$DRY" = 1 ] && return 0
+  printf '%s\n' "[loop] $(date '+%m-%d %H:%M:%S' 2>/dev/null) $*" >> "$LOGFILE" 2>/dev/null || true
 }
 
 # 列出残留的守护进程 pid（按命令行匹配 /app/main.py；entry.sh/dispatch.sh 里没有这个串）
@@ -82,9 +89,12 @@ kill_wait() {  # kill_wait PID
   fi
 }
 
-# 清掉旧 loop 和旧守护进程。USB 拔插后 /mnt/us 换了挂载，旧进程的 bind 挂载和日志 fd
-# 都指向旧挂载：只靠 pidfile 判断「已在运行」会留下一个什么也写不进去的僵尸循环。
+# 清掉旧 supervisor、loop 和守护进程。USB 拔插后 /mnt/us 换了挂载，旧进程的 bind 挂载和
+# 日志 fd 都指向旧挂载：只靠 pidfile 判断「已在运行」会留下一个什么也写不进去的僵尸循环。
 cleanup_old() {
+  if [ -f "$SUPERVISORPID" ]; then
+    kill_wait "$(cat "$SUPERVISORPID" 2>/dev/null || true)"
+  fi
   if [ -f "$PIDFILE" ]; then
     kill_wait "$(cat "$PIDFILE" 2>/dev/null || true)"
   fi
@@ -92,9 +102,9 @@ cleanup_old() {
     kill_wait "$pid"
   done
   if [ "$DRY" = 1 ]; then
-    run rm -f "$PIDFILE" "$DAEMONPID"
+    run rm -f "$PIDFILE" "$SUPERVISORPID" "$DAEMONPID"
   else
-    rm -f "$PIDFILE" "$DAEMONPID"
+    rm -f "$PIDFILE" "$SUPERVISORPID" "$DAEMONPID"
   fi
 }
 
@@ -138,72 +148,96 @@ alive() {
 }
 
 loop() {
-  mkdir -p "$RUN"
-  echo $$ > "$PIDFILE"
+  # 循环里任何一步失败都不能让整个循环退出（set -e 会让 echo/重定向失败直接杀死 loop）
+  set +e
+  mkdir -p "$RUN" 2>/dev/null
+  echo $$ > "$PIDFILE" 2>/dev/null
   child=""
   trap 'if [ -n "$child" ]; then kill "$child" 2>/dev/null || true; fi; exit 0' TERM INT
   mode=$(cat "$MODEFILE" 2>/dev/null || echo info)
   need_remount=0
+  waiting=0
   while true; do
-    # 1. 重新打开日志：/mnt/us 重新挂载后旧的日志 fd 指向旧挂载，再写也到不了新日志里。
-    #    USB 插着时 /mnt/us 是卸掉的，路径不存在，等它回来（不能用 exec 直接重定向，失败会退出 shell）
-    if [ -d "$BASE/logs" ] && touch "$LOGFILE" 2>/dev/null; then
-      exec >> "$LOGFILE" 2>&1
-    else
-      need_remount=1
+    # 1. /mnt/us 不在（USB 插着 / 正在切换）就等它回来
+    if ! touch "$LOGFILE" 2>/dev/null; then
+      if [ "$waiting" = 0 ]; then
+        waiting=1
+        need_remount=1
+      fi
       sleep 2
       continue
     fi
-    # 2. USB 拔插后 /mnt/us 换了挂载，旧的 bind 挂载失效；framework 已停，
+    if [ "$waiting" = 1 ]; then
+      log "USB 恢复，/mnt/us 重新挂载"
+      waiting=0
+    fi
+    # 2. USB 拔插后 /mnt/us 换了挂载，旧 bind 挂载失效；framework 已停，
     #    不会再触发 framework_ready，循环自己重卸重挂
     if [ "$need_remount" = 1 ] || ! mounts_fresh; then
-      sh "$BASE/bin/umount-rootfs.sh" >/dev/null 2>&1 || true
-      sh "$BASE/bin/mount-rootfs.sh" >/dev/null 2>&1 || true
+      uo=$(sh "$BASE/bin/umount-rootfs.sh" 2>&1); urc=$?
+      mo=$(sh "$BASE/bin/mount-rootfs.sh" 2>&1); mrc=$?
       need_remount=0
       if ! mounts_fresh; then
+        log "重挂后挂载仍无效（umount rc=$urc mount rc=$mrc）$mo"
         need_remount=1
         sleep 2
         continue
       fi
+      log "重挂完成（umount rc=$urc mount rc=$mrc）"
     fi
     if [ "$mode" = info ]; then
-      framework_stop
+      framework_stop >> "$LOGFILE" 2>&1
     else
-      framework_start
+      framework_start >> "$LOGFILE" 2>&1
     fi
+    log "启动守护进程 mode=$mode"
     # 注意：这里按脚本路径启动，而不是按模块名启动——镜像里 /app 是平铺的模块目录，
     # 没有 app 包，直接按路径跑才能 import 到同目录的 fbink / modefile。
-    sh "$BASE/bin/chroot-run.sh" /usr/bin/python3 /app/main.py --mode "$mode" &
+    sh "$BASE/bin/chroot-run.sh" /usr/bin/python3 /app/main.py --mode "$mode" >> "$LOGFILE" 2>&1 &
     child=$!
-    echo "$child" > "$DAEMONPID"
+    echo "$child" > "$DAEMONPID" 2>/dev/null
     # 守护进程跑着的时候也要盯着 /mnt/us：USB 插上/拔出后挂载失效，
     # 立刻停掉守护进程（否则它会卡在失效的 /data 上写不进去），等重挂后重启
+    lost=0
     while alive "$child"; do
       if ! mounts_fresh; then
-        # 不能 wait：USB 插着时守护进程可能卡在旧 vfat 的 I/O 上（D 状态），
+        log "挂载失效，停止守护进程 pid=$child"
+        # 不能 wait：USB 插着时守护进程可能卡在旧挂载的 I/O 上（D 状态），
         # wait 会永远等下去；直接放弃这个子进程，重挂后另起新的
-        kill "$child" 2>/dev/null || true
+        kill "$child" 2>/dev/null
         child=""
         need_remount=1
+        lost=1
         break
       fi
       sleep 2
     done
-    if [ -z "$child" ]; then
-      # 因为挂载失效被停掉：回到循环顶部等 /mnt/us 回来并重挂，不算异常退出
-      rm -f "$DAEMONPID"
+    if [ "$lost" = 1 ]; then
+      rm -f "$DAEMONPID" 2>/dev/null
       continue
     fi
     rc=0
-    wait "$child" || rc=$?
+    wait "$child" 2>/dev/null || rc=$?
     child=""
-    rm -f "$DAEMONPID"
+    rm -f "$DAEMONPID" 2>/dev/null
     if [ "$rc" -eq 42 ]; then
       if [ "$mode" = info ]; then mode=read; else mode=info; fi
       continue
     fi
-    echo "[infoscreen] 守护进程退出 rc=$rc，5 秒后重启" >> "$LOGFILE"
+    log "守护进程退出 rc=$rc，5 秒后重启"
     sleep 5
+  done
+}
+
+# 看门狗：loop 万一因为未知原因退出，2 秒后重新拉起（USB 插拔时最怕没人看着）
+supervise() {
+  set +e
+  mkdir -p "$RUN" 2>/dev/null
+  echo $$ > "$SUPERVISORPID" 2>/dev/null
+  while true; do
+    sh "$BASE/bin/infoscreen.sh" loop
+    log "loop 退出 rc=$?，2 秒后重启"
+    sleep 2
   done
 }
 
@@ -220,7 +254,7 @@ start() {
     echo "[infoscreen] 已启动"
     return 0
   fi
-  run sh -c "setsid nohup sh $BASE/bin/infoscreen.sh loop >> $LOGFILE 2>&1 &"
+  run sh -c "setsid nohup sh $BASE/bin/infoscreen.sh supervise >> $LOGFILE 2>&1 &"
   echo "[infoscreen] 已启动"
 }
 
@@ -243,6 +277,13 @@ case "$CMD" in
   start) start ;;
   stop) stop ;;
   status) status ;;
+  supervise)
+    if [ "$DRY" = 1 ]; then
+      echo "# dry-run: 进入看门狗（不执行）"
+    else
+      supervise
+    fi
+    ;;
   loop)
     if [ "$DRY" = 1 ]; then
       echo "# dry-run: 进入模式循环（不执行）"
@@ -251,7 +292,7 @@ case "$CMD" in
     fi
     ;;
   *)
-    echo "用法：infoscreen.sh {start|stop|status|loop}" >&2
+    echo "用法：infoscreen.sh {start|stop|status|supervise|loop}" >&2
     exit 1
     ;;
 esac
