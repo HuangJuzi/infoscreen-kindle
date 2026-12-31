@@ -29,7 +29,7 @@ run() {
 
 [ "$DRY" = 1 ] && echo "# dry-run"
 
-run mkdir -p "$DST/bin" "$DST/app" "$DST/bootstrap" "$DST/upstart" "$DST/config" "$DST/data/logs" "$DST/push"
+run mkdir -p "$DST/bin" "$DST/app" "$DST/bootstrap" "$DST/upstart" "$DST/config" "$DST/data/logs" "$DST/logs" "$DST/push"
 run cp "$REPO"/device/bin/*.sh "$REPO"/device/bin/framework.lib "$DST/bin/"
 run cp "$REPO"/device/app/*.py "$DST/app/"
 run cp "$REPO"/device/bootstrap/bootstrap.sh "$REPO"/device/bootstrap/trigger.html "$DST/bootstrap/"

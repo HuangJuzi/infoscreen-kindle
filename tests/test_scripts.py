@@ -39,6 +39,9 @@ def test_trigger_uses_native_bridge():
     assert "/mnt/us/infoscreen/bin/dispatch.sh" in html
     # 触发页要反复用（验证流程十几次），unique_id 必须每次不同
     assert 'unique_id: "infoscreen-" + Date.now()' in html
+    # 重定向目标目录必须由命令自己建，否则 shell 在重定向这一步就失败、命令不执行
+    assert "mkdir -p /mnt/us/infoscreen/logs" in html
+    assert "triggered.txt" in html
 
 
 def test_script_app_references_exist():
@@ -78,4 +81,5 @@ def test_deploy_copies_every_device_file(tmp_path):
         rel = path.relative_to(ROOT / "device")
         assert (dst / rel).exists(), rel
     assert (dst / "data" / "logs").is_dir()
+    assert (dst / "logs").is_dir()
     assert (dst / "push").is_dir()
