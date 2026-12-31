@@ -34,4 +34,4 @@ def test_trigger_uses_native_bridge():
     html = (ROOT / "device" / "bootstrap" / "trigger.html").read_text(encoding="utf-8")
     assert 'nativeBridge.accessHasharrayProperty("com.lab126.transfer", "request_upload"' in html
     assert 'url: "http://127.0.0.1"' in html
-    assert "/mnt/us/infoscreen/bootstrap/bootstrap.sh" in html
+    assert "/mnt/us/infoscreen/bin/dispatch.sh" in html

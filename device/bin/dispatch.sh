@@ -1,0 +1,34 @@
+#!/bin/sh
+# 由 trigger.html 触发：读 /mnt/us/infoscreen/data/next-action，执行对应脚本。
+# 用法：sh /mnt/us/infoscreen/bin/dispatch.sh [--dry-run]
+set -eu
+
+BASE=/mnt/us/infoscreen
+DRY=0
+[ "${1:-}" = "--dry-run" ] && DRY=1
+
+run() {
+  if [ "$DRY" = 1 ]; then
+    echo "# dry-run: $*"
+  else
+    "$@"
+  fi
+}
+
+[ "$DRY" = 1 ] && echo "# dry-run"
+
+action=$(cat "$BASE/data/next-action" 2>/dev/null || echo bootstrap)
+case "$action" in
+  bootstrap) script=$BASE/bootstrap/bootstrap.sh ;;
+  mount) script=$BASE/bin/mount-rootfs.sh ;;
+  probe-env) script=$BASE/bin/probe-env.sh ;;
+  probe-fbink) script=$BASE/bin/probe-fbink.sh ;;
+  probe-touch) script=$BASE/bin/probe-touch.sh ;;
+  probe-framework) script=$BASE/bin/probe-framework.sh ;;
+  probe-refresh) script=$BASE/bin/probe-refresh.sh ;;
+  start) script=$BASE/bin/infoscreen.sh ;;
+  *) echo "未知动作：$action" >&2; exit 1 ;;
+esac
+
+echo "[dispatch] action=$action script=$script"
+run sh "$script"
