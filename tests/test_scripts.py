@@ -327,7 +327,45 @@ def _fake_infoscreen_base(tmp_path):
         (ROOT / "device" / "bin" / "infoscreen.sh").read_text(encoding="utf-8"),
         encoding="utf-8",
     )
+    # loop 每轮检查 /mnt/us 与 rootfs 里的 bind 挂载是不是同一个 superblock
+    (base / "alpine.img").write_text("", encoding="utf-8")
+    (base / "rootfs" / "host" / "mnt" / "us").mkdir(parents=True)
+    (tmp_path / "mounts").write_text(f"dev {base}/rootfs ext3 rw 0 0\n", encoding="utf-8")
     return base, calls, daemon_started
+
+
+def test_loop_remounts_when_usb_replug_changes_superblock(tmp_path):
+    """USB 拔出再插入后 /mnt/us 换了 superblock；framework 已停、不会再触发 framework_ready，
+    循环自己要发现 bind 挂载失效并重挂，然后才起守护进程。"""
+    base, calls, daemon_started = _fake_infoscreen_base(tmp_path)
+    # 先把 /mnt/us 挪走（模拟 USB 插着时 /mnt/us 卸载）
+    usb_img = tmp_path / "infoscreen" / "alpine.img"
+    usb_img.unlink()
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    (fake_bin / "ps").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    (fake_bin / "ps").chmod(0o755)
+    env = _start_env(base, tmp_path, {"PATH": f"{fake_bin}:{os.environ['PATH']}"})
+    try:
+        r = subprocess.run(
+            ["sh", str(base / "bin" / "infoscreen.sh"), "start"],
+            capture_output=True, text=True, env=env,
+        )
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert _wait_for(lambda: (base / "run" / "infoscreen.pid").exists())
+        # /mnt/us 不在时绝不能起守护进程，而且要反复尝试重挂
+        import time
+        time.sleep(1.5)
+        assert not daemon_started.exists()
+        assert calls.read_text().splitlines().count("mount-rootfs.sh") >= 2
+        # USB 拔出后 /mnt/us 回来了
+        usb_img.write_text("", encoding="utf-8")
+        assert _wait_for(daemon_started.exists, timeout=10), calls.read_text()
+    finally:
+        subprocess.run(
+            ["sh", str(base / "bin" / "infoscreen.sh"), "stop"],
+            capture_output=True, text=True, env=env,
+        )
 
 
 def _wait_for(pred, timeout=5.0):
@@ -353,6 +391,8 @@ def _start_env(base, tmp_path, extra=None):
     env.update({
         "INFOSCREEN_BASE": str(base),
         "INFOSCREEN_UPSTART_DIR": str(tmp_path / "no-upstart"),
+        "INFOSCREEN_USB_ROOT": str(tmp_path),
+        "INFOSCREEN_MOUNTS": str(tmp_path / "mounts"),
         "INFOSCREEN_STOP_BIN": "/bin/true",
         "INFOSCREEN_START_BIN": "/bin/true",
         "FRAMEWORK_STOP_WAIT": "0",

@@ -13,6 +13,9 @@ DAEMONPID=$RUN/daemon.pid
 MODEFILE=$BASE/data/mode
 LOGFILE=$BASE/logs/infoscreen.log
 UPSTART_DIR=${INFOSCREEN_UPSTART_DIR:-/etc/upstart}
+USB_ROOT=${INFOSCREEN_USB_ROOT:-/mnt/us}
+MOUNTS=${INFOSCREEN_MOUNTS:-/proc/mounts}
+MNT=$BASE/rootfs
 
 DRY=0
 for a in "$@"; do
@@ -111,6 +114,16 @@ run_pending() {
   fi
 }
 
+# /mnt/us 可用且 rootfs 的 bind 挂载跟当前 /mnt/us 是同一个 superblock（st_dev 一致）。
+# USB 插着时 /mnt/us 是卸掉的；拔出后重新挂载换了 superblock，旧的 bind 挂载就失效了。
+mounts_fresh() {
+  [ -f "$USB_ROOT/infoscreen/alpine.img" ] || return 1
+  grep -qs " $MNT " "$MOUNTS" || return 1
+  u=$(stat -c %d "$USB_ROOT" 2>/dev/null || echo "?")
+  r=$(stat -c %d "$MNT/host/mnt/us" 2>/dev/null || echo "?")
+  [ "$u" != "?" ] && [ "$u" = "$r" ]
+}
+
 loop() {
   mkdir -p "$RUN"
   echo $$ > "$PIDFILE"
@@ -118,11 +131,22 @@ loop() {
   trap 'if [ -n "$child" ]; then kill "$child" 2>/dev/null || true; fi; exit 0' TERM INT
   mode=$(cat "$MODEFILE" 2>/dev/null || echo info)
   while true; do
-    # 每轮重新打开日志：/mnt/us 重新挂载后旧的日志 fd 指向旧挂载，再写也到不了新日志里
-    # USB 插着时 /mnt/us 是卸掉的，打不开就等一会儿（拔出后 framework_ready 会重启整个循环）
-    if ! exec >> "$LOGFILE" 2>&1; then
-      sleep 5
+    # 每轮重新打开日志：/mnt/us 重新挂载后旧的日志 fd 指向旧挂载，再写也到不了新日志里。
+    # USB 插着时 /mnt/us 是卸掉的，路径不存在，等它回来（不能用 exec 直接重定向，失败会退出 shell）
+    if [ -d "$BASE/logs" ] && touch "$LOGFILE" 2>/dev/null; then
+      exec >> "$LOGFILE" 2>&1
+    else
+      sleep 2
       continue
+    fi
+    # USB 拔插后不会再有 framework_ready（framework 已被我们停掉），循环自己等 /mnt/us 回来并重挂
+    if ! mounts_fresh; then
+      sh "$BASE/bin/umount-rootfs.sh" >/dev/null 2>&1 || true
+      sh "$BASE/bin/mount-rootfs.sh" >/dev/null 2>&1 || true
+      if ! mounts_fresh; then
+        sleep 2
+        continue
+      fi
     fi
     if [ "$mode" = info ]; then
       framework_stop
