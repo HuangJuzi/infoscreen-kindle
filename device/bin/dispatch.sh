@@ -18,6 +18,8 @@ run() {
 [ "$DRY" = 1 ] && echo "# dry-run"
 
 action=$(cat "$BASE/data/next-action" 2>/dev/null || echo bootstrap)
+script=""
+arg=""
 case "$action" in
   bootstrap) script=$BASE/bootstrap/bootstrap.sh ;;
   mount) script=$BASE/bin/mount-rootfs.sh ;;
@@ -26,9 +28,15 @@ case "$action" in
   probe-touch) script=$BASE/bin/probe-touch.sh ;;
   probe-framework) script=$BASE/bin/probe-framework.sh ;;
   probe-refresh) script=$BASE/bin/probe-refresh.sh ;;
-  start) script=$BASE/bin/infoscreen.sh ;;
+  install-fbink-fallback) script=$BASE/bin/install-fbink-fallback.sh ;;
+  start) script=$BASE/bin/infoscreen.sh; arg=start ;;
+  stop) script=$BASE/bin/infoscreen.sh; arg=stop ;;
   *) echo "未知动作：$action" >&2; exit 1 ;;
 esac
 
-echo "[dispatch] action=$action script=$script"
-run sh "$script"
+echo "[dispatch] action=$action script=$script arg=$arg"
+if [ -n "$arg" ]; then
+  run sh "$script" "$arg"
+else
+  run sh "$script"
+fi
