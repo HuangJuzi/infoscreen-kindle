@@ -25,6 +25,8 @@ mkdir -p "$BASE/logs"
   echo "=== /lib/modules/ext4 search ==="; find / -name 'ext4.ko*' -o -name 'ext3.ko*' -o -name 'ext2.ko*' -o -name 'loop.ko*' 2>/dev/null | head
   echo "=== loop devices ==="; ls -l /dev/loop* 2>&1; ls -l /dev/block 2>&1 | head
   echo "=== losetup ==="; which losetup 2>&1; losetup -f 2>&1; losetup -a 2>&1 | head
+  echo "=== network ==="; ip -4 addr 2>&1 || ifconfig -a 2>&1; ip route 2>&1
+  echo "=== /proc/net/dev ==="; cat /proc/net/dev
   echo "=== /proc/mounts ==="; cat /proc/mounts
   echo "=== df ==="; df -h 2>&1
   echo "=== meminfo ==="; head -5 /proc/meminfo
