@@ -121,8 +121,19 @@ def make_cloud():
     return outline(cloud_fill())
 
 
+def cloud_fill_csun():
+    """对应 SVG: M34 78a14 14 0 0 1 0-28 19 19 0 0 1 37 3 12.5 12.5 0 0 1 0 25z"""
+    m = canvas()
+    d = ImageDraw.Draw(m)
+    ellipse(d, 34, 64, 14)
+    ellipse(d, 52, 55, 19)
+    ellipse(d, 71, 65.5, 12.5)
+    d.rectangle([34 * SCALE, 64 * SCALE, 71 * SCALE, 78 * SCALE], fill=255)
+    return m
+
+
 def make_csun():
-    # 太阳在左上，云遮挡右下
+    # 太阳在左上，云遮挡右下（云填充盖住太阳下半部分，和预览一致）
     sun = canvas()
     sun = add(sun, outline(circle_mask(34, 32, 12)))
     for x1, y1, x2, y2 in [
@@ -130,8 +141,7 @@ def make_csun():
         (18.5, 16.5, 23.5, 21.5), (49.5, 16.5, 44.5, 21.5),
     ]:
         sun = add(sun, line_mask(x1, y1, x2, y2))
-    cf = cloud_fill(0, -8, 0.92)
-    # 先擦掉云内部（云填充区）的太阳，再画云轮廓
+    cf = cloud_fill_csun()
     sun = erase(sun, cf)
     return add(sun, outline(cf))
 
@@ -202,8 +212,8 @@ ICONS = {
 def render(name):
     hi = ICONS[name]()
     img = hi.resize((SIZE, SIZE), Image.LANCZOS)
-    # 二值化：阈值 128
-    bw = img.point(lambda v: 255 if v >= 128 else 0, mode="1")
+    # 二值化：画布上形状是白色（255），输出要白底黑线，所以反过来
+    bw = img.point(lambda v: 0 if v >= 128 else 255, mode="1")
     return bw
 
 
