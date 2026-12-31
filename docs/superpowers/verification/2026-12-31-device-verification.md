@@ -280,3 +280,77 @@ render 2026-12-31 17:54:39
 - 第 5 步哨兵没活下来 → 包装循环改由 upstart 启动（先做第 9 步再重测）。
 - 第 5 / 6 步 `start framework` 后界面没恢复 → 长按电源键 20 秒重启，重启后先确认越狱还在（`documents/JAILBROKEN.txt`）。
 
+
+## 计划 B：信息屏守护进程 + HTTP API + 手机页 + MCP（PC 侧完成，2026-12-31 18:37 部署）
+
+### PC 侧完成情况
+
+- 模块（`device/app/`）：`store.py`（配置/校验/投送队列）、`lunar.py`（cnlunar 农历）、
+  `weather.py`（Open-Meteo + 缓存）、`render.py`（主页/投送页/底栏/二维码，1-bit 天气图标）、
+  `screen.py`（DU/GC16 局部刷新、全刷、失败保留旧帧）、`touch.py`（命中区/事件解析/仿射/去抖）、
+  `server.py`（认证、全部路由、图片三来源、旧探针 `/healthz` + `POST /mode` 兼容）、
+  `openapi.json`（OpenAPI 3.1.0）、`daemon.py`（渲染循环/触摸/天气/模式切换）、`main.py`（入口）。
+- 手机管理页 `device/web/index.html`：单文件、无外部依赖、ES5 写法，六个分区（状态/位置/课程表/投送/设置/关于），
+  token 从 URL `?t=` 写入 sessionStorage 与 cookie。
+- MCP 包装 `mcp/infoscreen_mcp.py`：`Client` + 15 个工具，`build_server()` 延迟导入官方 SDK，未安装时给安装提示。
+- 自测：`python3 -m pytest -q tests/` → **215 passed**（新增 `test_server.py` 14 条、`test_daemon.py` 16 条、
+  `test_web.py` 7 条、`test_mcp.py` 9 条）。
+- PC 冒烟：用设备字体/图标渲染主页与投送页各一帧（无异常）；真实 `Server` + `Daemon` 走通
+  `/api/state`、`/?t=` 管理页、`/api/openapi.json`、`/api/screen.png`、`POST /api/push/text`。
+- 部署：`sh tools/deploy.sh`（18:37）已把 `bin/` 14 个脚本 + `framework.lib`、`app/` 19 个 `.py` + `openapi.json`、
+  `assets/fonts/` 4 个 TTF、`assets/icons/` 8 个 PNG、`web/index.html`、`config/screen.default.json`、
+  入口脚本同步到 `/media/zhijuhuang/KINDLE`；设备原有 `data/touch.json`、`data/screen.json`、`data/mode=info` 保留未动。
+
+### 计划执行中修正的偏差（计划 B）
+
+1. `daemon.run()` 按模式分流：`read` 模式只跑 HTTP + 天气线程，不启动触摸/渲染线程（最初 `run()` 不分模式，
+   切到看书后仍会画屏、读触摸，和 framework 抢屏抢触摸）。
+2. `Daemon.__init__` 首次启动即把默认配置落盘（含随机 token），否则每次重启都重新生成 token，
+   手机页保存的 cookie / 二维码里的 token 全部失效。
+3. 模式切换（`/api/screen/mode`、旧 `POST /mode`）先 `schedule_exit()`（延迟 `exit_delay` 0.5 s 再 `os._exit(42)`）
+   再回 200；先回包后立刻退出会在测试里偶发「响应还没写完进程已退」的竞争。
+4. `render_now` 在锁内快照配置并清 `render_event`：快照之后到达的渲染请求会重新置位，不丢刷新。
+5. 手机页去掉不存在的 `/api/push/{id}/img` 引用（投送图片只在 Kindle 屏幕显示，管理页列表只标「含图片」）。
+6. MCP `push_image_url` 带 `title`/`body` 时自动改走 `/api/push/mixed`。
+7. 测试端口：本机沙箱 `bind(("127.0.0.1", 0))` 不可用且 ≥32768 端口不可绑，`tests/test_server.py` 的
+   `free_port()` 改为在 20000–24000 扫描；`test_daemon.py` 复用/退到 26000–26400。
+
+### 设备验证（计划 B，待在设备上执行）
+
+| # | 验证 | 通过标准 | 结论 |
+|---|---|---|---|
+| B1 | 部署后主页渲染 | 屏幕出现时钟、日期/农历、天气卡片、今日课程、右下二维码、底栏 主页/投送/看书 | 待执行 |
+| B2 | 手机扫码 | 手机扫二维码打开管理页，状态/位置/课程表/投送/设置/关于 六个分区齐全 | 待执行 |
+| B3 | 手机改城市 / 加课程 | 保存后几秒内屏幕天气 / 今日课程更新（不等下一分钟） | 待执行 |
+| B4 | 投送文字 / 图片 / 图文 | 投送页整页显示；底栏「投送」角标 +1；停留 5 s 自动变已读 | 待执行 |
+| B5 | 触摸切页 | 底栏 主页 / 投送 / 看书 命中正确；投送页右上 ◀ ▶ 翻页 | 待执行 |
+| B6 | 看书 / 回信息屏 | 点「看书」几秒后回到 Kindle 书库；手机页「回到信息屏」或 `POST /api/screen/mode` 切回 | 待执行 |
+| B7 | 每分钟刷新 | `data/logs/render.log` 每 60 s 一条 `mode=partial`；每 10 分钟一条全刷 | 待执行 |
+| B8 | 电源键休眠 / 唤醒 | 休眠 3 分钟唤醒后屏幕立刻整页重绘（时间跳变检测） | 待执行 |
+
+### 设备操作步骤
+
+当前状态：USB 已插着，18:37 已同步新代码；设备上跑的是计划 A 的旧守护进程，`loop` 正等待 `/mnt/us` 恢复。
+**部署本身不需要重启设备**，拔掉 USB 即可让 `loop` 自动重挂并启动新守护进程。
+
+| 步 | 动作 | 看什么 |
+|---|---|---|
+| 0 | 直接拔掉 USB（或系统弹出） | 约 2–10 秒内 `loop` 发现 `/mnt/us` 恢复 → 重卸重挂 rootfs → 停 framework → 启动新守护进程 `mode=info` |
+| 1 | 等首帧渲染（约 5–15 秒，首次会创建 `data/config.json` 并生成 token） | 屏幕出现新主页（B1）：大时钟、日期 + 农历、天气卡片（未设城市时显示占位）、今日课程、右下二维码、底栏三个标签 |
+| 2 | 手机连与 Kindle 相同的 Wi-Fi，扫右下二维码 | 打开 `http://<kindle-ip>:8080/?t=<token>`，看到「Kindle 信息屏」管理页（B2）。二维码地址用 Kindle 的 `wlan0` IP（计划 A 实测 `172.29.243.170`）；打不开时把 USB 插回电脑读 `infoscreen/data/logs/addr.txt` 确认 IP，并确认手机与 Kindle 同一网段 |
+| 3 | 管理页「位置」搜城市（如 上海）→ 选一个 → 保存 | 几秒内屏幕天气卡片更新（B3）。天气接口走外网，失败会保留旧数据并标注失败时间 |
+| 4 | 管理页「课程表」选今天（周四）加一节课 → 保存 | 屏幕「今日课程」出现该课程（B3） |
+| 5 | 管理页「投送」发一条文字（标题+正文）、再发一张图片、再发一条图文 | 列表出现记录、未读 +1；点「显示」（或设备点底栏「投送」）屏幕整页显示（B4）；停留 5 秒后角标减 1 |
+| 6 | 在设备上点底栏 主页 / 投送 / 看书；投送页有多条时点右上 ◀ ▶ | 页面切换与翻页正确（B5） |
+| 7 | 点底栏「看书」 | 几秒后回到 Kindle 书库（framework 启动，B6）。回信息屏：手机管理页「回到信息屏」按钮（或 `curl -X POST http://<ip>:8080/api/screen/mode -H "Authorization: Bearer <token>" -H "Content-Type: application/json" -d '{"mode":"info"}'`），framework 会被停掉、屏幕回到信息屏 |
+| 8 | 信息屏状态放 2 分钟以上，插回 USB 读日志 | `infoscreen/data/logs/render.log` 每 60 s 一条 `mode=partial`（时间变化）；整页全刷每 10 分钟一次（B7）；`infoscreen/data/logs/addr.txt` 内容为 `IP:8080`；`infoscreen/data/config.json` 里 `settings.http.token` 与二维码一致 |
+| 9 | 短按电源键休眠 3 分钟，再按一次唤醒 | 唤醒后屏幕立刻整页重绘为当前时间（B8） |
+| 10 | 异常兜底：若拔出 USB 后 60 秒屏幕仍无变化（旧的两行字或白屏） | **只有此时才需要重启**：长按电源键约 20 秒重启；重启后 upstart 自启会按 `data/mode` 直接进入信息屏，无需点书库入口 |
+
+插回 USB 后排查用的文件（都在 `/media/zhijuhuang/KINDLE/infoscreen/` 下）：
+
+- `logs/infoscreen.log`：`[loop] ... 启动守护进程 mode=info`，守护进程的 stderr/stdout 也追加在这里
+- `data/logs/render.log`：每帧的 `mode / reason / bbox / area / waveform / ok`
+- `data/logs/addr.txt`：`IP:8080`
+- `data/config.json`：`settings.http.token`、`runtime.mode`、`runtime.page`
+- `data/weather.json`：最近一次天气缓存（含 `failed_at`）
