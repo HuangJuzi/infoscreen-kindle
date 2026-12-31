@@ -29,6 +29,8 @@ case "$action" in
   probe-framework) script=$BASE/bin/probe-framework.sh ;;
   probe-refresh) script=$BASE/bin/probe-refresh.sh ;;
   install-fbink-fallback) script=$BASE/bin/install-fbink-fallback.sh ;;
+  install-autostart) script=$BASE/bin/install-autostart.sh; arg=install ;;
+  remove-autostart) script=$BASE/bin/install-autostart.sh; arg=remove ;;
   start) script=$BASE/bin/infoscreen.sh; arg=start ;;
   stop) script=$BASE/bin/infoscreen.sh; arg=stop ;;
   *) echo "未知动作：$action" >&2; exit 1 ;;
