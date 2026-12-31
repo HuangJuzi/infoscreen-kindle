@@ -24,3 +24,45 @@
 - 触摸设备节点与标定文件：未验证
 - 局部刷新波形（纯黑白 / 含灰度）：未验证
 - 全刷间隔：未验证
+
+## PC 侧完成情况（2026-12-31；设备验证尚未开始）
+
+- rootfs 镜像：`/home/zhijuhuang/kindle-build/alpine.img`（512 MB ext4；rootfs 56 MB / 54 个包）。已用 `debugfs` 核对：python3 3.12.16 符号链接、site-packages 里的 PIL / cnlunar / qrcode、CA 证书包 178673 字节、`Asia/Shanghai` 时区。
+- 设备文件：`device/bin/`（12 个 `.sh` + `framework.lib`）、`device/app/`（9 个 `.py`）、`device/bootstrap/trigger.html`、`device/upstart/infoscreen.conf`、`device/config/screen.default.json`。
+- 自测：`python3 -m pytest tests/ -v` → 66 passed。覆盖：全部 14 个脚本的语法与 `--dry-run`（首行必须是 `# dry-run`、无副作用）、触发页的 nativeBridge 调用、fbink / touchmap / modefile / framediff 的纯逻辑、probe_env 的失败上报。
+- 未执行：所有需要设备参与的动作（拷到 Kindle、弹出 USB、打开触发页、点屏幕、按电源键、重启）。因此上表 10 项仍是「未验证」。
+
+## 计划执行中修正的偏差
+
+1. `probe_env._exists()` 在路径不存在时返回字符串，被 `_check` 记成成功 → 改成抛 `FileNotFoundError`。
+2. `mount-rootfs.sh` 的 `bind()` 对单文件也 `mkdir -p`，会把 `$MNT/etc/resolv.conf` 变成目录导致挂载失败 → 源是文件时改用 `touch`。
+3. `tests/test_scripts.py` 断言触发页调用 `bootstrap.sh`，与 Task 3 改成的 `dispatch.sh` 不一致 → 断言改成 `dispatch.sh`。
+4. `infoscreen.sh` 计划里用 `python3 -m app.main`，但镜像里 `/app` 是平铺目录、没有 `app` 包，设备上必然 `ModuleNotFoundError` → 改成 `/usr/bin/python3 /app/main.py`，并新增静态测试（脚本里引用的 `/app/*.py` 必须存在、不允许按 app 包启动）。
+5. `dispatch.sh` 计划里 `start` / `stop` 不带参数，而 `infoscreen.sh` 不带参数时默认 `status` → 派发时显式传 `start` / `stop`。
+6. `trigger.html` 计划里用固定 `unique_id`，而验证流程要反复触发十几次 → 改成 `"infoscreen-" + Date.now()`，避免被传输管理器当重复请求忽略；加了对应断言。
+7. `tools/deploy.sh` 计划里只拷 `trigger.html`，漏了 `bootstrap/bootstrap.sh`（`dispatch.sh` 的 `bootstrap` 动作要跑它）→ 补上，并新增一条把 `deploy.sh` 真跑进临时目录、断言 `device/` 下每个文件都落地的测试。
+
+## 设备操作顺序（待在设备上执行）
+
+每一步都是「写 `data/next-action` → 弹出 USB → 在 Kindle 浏览器打开 `file:///mnt/us/infoscreen/bootstrap/trigger.html` → 需要读结果时再插回 USB」。
+
+| 步 | 动作 | 读什么 | 填报告哪一行 |
+|---|---|---|---|
+| 0 | `sh tools/deploy.sh --with-image` | `bin/` 13 个文件、`app/` 9 个 `.py`、`alpine.img` | — |
+| 1 | `next-action=bootstrap` | `logs/whoami.txt`、`logs/bootstrap.log` | 0 |
+| 2 | `next-action=probe-env` | `data/logs/probe_env.json` | 1 |
+| 3 | `next-action=probe-fbink`（看屏幕） | `data/logs/probe_fbink.json` | 2 |
+| 4 | `next-action=probe-touch`（按左上→右上→右下→左下点 4 个圆圈，再随便点 3 下） | `data/logs/probe_touch.json`、`data/touch.json` | 3 |
+| 5 | `next-action=probe-framework`（约 70 秒，最后应自己回到 Kindle 界面） | `logs/probe_framework.txt` | 4、5、6 前半 |
+| 6 | `data/mode=info` + `next-action=start`，再从电脑 `curl /healthz`、`POST /mode` 来回切一次 | `data/logs/addr.txt`、`data/logs/render.log` | 6、7 |
+| 7 | 先 `POST /mode {"mode":"read"}` 把 framework 叫回来（信息屏模式下浏览器已经没了），再 `next-action=probe-refresh`（全程盯屏幕约 30 秒） | `data/logs/probe_refresh.json`；把选定的配置拷到 `data/screen.json` | 8 |
+| 8 | `data/mode=info` + `next-action=start`，然后短按电源键休眠 3 分钟、再按一次唤醒 | `data/logs/render.log` | 9 |
+| 9 | `POST /mode {"mode":"read"}` → `next-action=install-autostart` → 确认日志 → `data/mode=info` + `next-action=start` → 长按电源键重启 | 重启后屏幕是否自动变成测试图、`data/logs/addr.txt`、`curl /healthz` | 开机自启一节 |
+
+回退（按需）：
+- 第 3 步 `rc != 0` 且是 loader / fbink 路径问题 → `next-action=install-fbink-fallback` 后重跑 `probe-fbink`。
+- 第 4 步完全读不到触摸 → v1 去掉触摸，改用手机 / API 切页；计划 B 不做触摸线程。
+- 第 5 步停 framework 后 ping 不通 → 保留 framework，改用 `EVIOCGRAB` 抢触摸 + fbink 叠画；先停下来改设计。
+- 第 5 步哨兵没活下来 → 包装循环改由 upstart 启动（先做第 9 步再重测）。
+- 第 5 / 6 步 `start framework` 后界面没恢复 → 长按电源键 20 秒重启，重启后先确认越狱还在（`documents/JAILBROKEN.txt`）。
+

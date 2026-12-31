@@ -6,7 +6,9 @@
         nativeBridge.accessHasharrayProperty("com.lab126.transfer", "request_upload", {
             url: "http://127.0.0.1",
             source_command: "sh -c '/mnt/us/infoscreen/bin/dispatch.sh > /mnt/us/infoscreen/logs/dispatch.out 2>&1'",
-            unique_id: "infoscreen-bootstrap",
+            // 每次打开页面都用新的 id：验证流程要反复触发十几次，
+            // 固定 id 万一被传输管理器当成重复请求忽略，就再也触发不动了。
+            unique_id: "infoscreen-" + Date.now(),
             netid: 1,
             priority: 50,
             notify_progress_interval: 20,

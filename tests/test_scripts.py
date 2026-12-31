@@ -1,4 +1,5 @@
 """设备 / 构建脚本的静态与 dry-run 自测（只在 PC 上运行，不接触设备）。"""
+import os
 import pathlib
 import re
 import subprocess
@@ -36,6 +37,8 @@ def test_trigger_uses_native_bridge():
     assert 'nativeBridge.accessHasharrayProperty("com.lab126.transfer", "request_upload"' in html
     assert 'url: "http://127.0.0.1"' in html
     assert "/mnt/us/infoscreen/bin/dispatch.sh" in html
+    # 触发页要反复用（验证流程十几次），unique_id 必须每次不同
+    assert 'unique_id: "infoscreen-" + Date.now()' in html
 
 
 def test_script_app_references_exist():
@@ -49,3 +52,30 @@ def test_script_app_references_exist():
         for name in sorted(set(re.findall(r"/app/([A-Za-z0-9_]+\.py)", text))):
             assert (ROOT / "device" / "app" / name).exists(), (script.name, name)
         assert "-m app." not in text, script.name
+
+
+def test_deploy_copies_every_device_file(tmp_path):
+    """把 deploy.sh 真跑进一个临时目录（不碰设备），device/ 下每个文件都要落地。
+
+    漏拷一个文件在设备上就是「脚本不存在」，而这一步在 PC 上完全能测。
+    """
+    usb = tmp_path / "usb"
+    usb.mkdir()
+    env = dict(os.environ)
+    env["INFOSCREEN_USB"] = str(usb)
+    r = subprocess.run(
+        ["sh", str(ROOT / "tools" / "deploy.sh")], capture_output=True, text=True, env=env
+    )
+    assert r.returncode == 0, r.stdout + r.stderr
+
+    dst = usb / "infoscreen"
+    files = [
+        p for p in sorted((ROOT / "device").rglob("*"))
+        if p.is_file() and "__pycache__" not in p.parts
+    ]
+    assert files
+    for path in files:
+        rel = path.relative_to(ROOT / "device")
+        assert (dst / rel).exists(), rel
+    assert (dst / "data" / "logs").is_dir()
+    assert (dst / "push").is_dir()
