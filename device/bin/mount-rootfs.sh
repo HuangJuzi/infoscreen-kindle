@@ -35,7 +35,8 @@ bind() {  # bind SRC DST
 
 if ! is_mounted "$MNT"; then
   run mkdir -p "$MNT"
-  run mount -o loop "$IMG" "$MNT"
+  # 显式写 -t ext3：Kindle 3.0.35 内核不认 ext4，auto 探测也不可靠
+  run mount -t ext3 -o loop "$IMG" "$MNT"
 fi
 
 bind /proc "$MNT/proc"

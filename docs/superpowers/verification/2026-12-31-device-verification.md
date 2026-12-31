@@ -8,7 +8,7 @@
 | # | 验证 | 通过标准 | 结论 |
 |---|---|---|---|
 | 0 | 设备上能以 root 执行脚本的入口 | 能跑通一条 `sh` 命令 | **通过**（见下） |
-| 1 | chroot 能起来 | loop + ext4 + bind mount 成功，chroot 内 `import PIL` 通过 | 未验证 |
+| 1 | chroot 能起来 | loop + ext3 + bind mount 成功，chroot 内 `import PIL` 通过 | 未验证（首次 ext4 失败，已换 ext3 重测） |
 | 2 | chroot 内能调 fbink | 用宿主 loader 跑通一次 `fbink -g` 画图 | 未验证 |
 | 3 | `stop framework` 后触摸可读 | 能读到坐标并完成标定，写出 `data/touch.json` | 未验证 |
 | 4 | `stop framework` 后 Wi-Fi 仍连 | 设备能 ping 通网关并访问外网 | 未验证 |
@@ -42,6 +42,21 @@ uname: Linux kindle 3.0.35-lab126 #8 PREEMPT Tue Aug 1 12:49:59 UTC 2023 armv7l 
 
 结论：`sh_integration` 入口本身就是 root；`emergency` 入口是 uid=9000，靠 `/var/local/kmc/bin/su`（gandalf）提权成功。
 浏览器 `nativeBridge` 触发页（三种写法）始终无效，已弃用，文件留着当备用。
+
+## 验证项 1 的第一次尝试：失败，原因是内核不认 ext4（2026-12-31 13:31）
+
+```
+$ cat /mnt/us/infoscreen/logs/dispatch.out
+[dispatch] action=probe-env script=/mnt/us/infoscreen/bin/probe-env.sh arg=
+mount: unknown filesystem type 'ext4'
+```
+
+`logs/diag.txt`（`diag` 动作）显示内核 3.0.35-lab126 的 `/proc/filesystems` 只有
+`ext3 ext2 cramfs squashfs vfat msdos nfs fuse`，没有 ext4，`/lib/modules` 下也没有 ext4.ko。
+可用的是 ext3（系统根分区本身就是 ext3），loop 设备 `/dev/loop*` 齐全、`/sbin/losetup` 存在。
+
+修正：`tools/build-rootfs.sh` 改用 `mkfs.ext3`，`mount-rootfs.sh` 显式 `mount -t ext3 -o loop`；
+重新生成 `alpine.img`（512 MB，ext3，`has_journal ext_attr resize_inode dir_index filetype sparse_super large_file`）并部署。
 
 ## 标定与选择记录
 

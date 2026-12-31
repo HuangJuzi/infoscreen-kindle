@@ -1,5 +1,7 @@
 #!/bin/sh
-# 在 WSL 上组装 Alpine armv7 rootfs 并打成 ext4 镜像。
+# 在 WSL 上组装 Alpine armv7 rootfs 并打成 ext3 镜像。
+# 注意：Kindle 3.0.35 内核只支持 ext3/ext2/cramfs/squashfs/vfat，不认 ext4（实测
+# `mount -o loop alpine.img` 报 unknown filesystem type 'ext4'），所以用 ext3。
 # 用法：sh tools/build-rootfs.sh [--dry-run]
 # 需要 sudo（会提示输入密码）。工作目录必须在 ext4 文件系统上，
 # 不要放在 /mnt 下的 Windows 分区（保留不了符号链接和权限）。
@@ -93,6 +95,6 @@ fi
 
 run rm -f "$IMG"
 run truncate -s "${IMG_SIZE_MB}M" "$IMG"
-run sudo mkfs.ext4 -F -q -L infoscreen -d "$ROOTFS" "$IMG"
+run sudo mkfs.ext3 -F -q -L infoscreen -d "$ROOTFS" "$IMG"
 run ls -l "$IMG"
 say "完成：$IMG"
