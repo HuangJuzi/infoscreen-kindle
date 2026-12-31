@@ -426,6 +426,29 @@ def test_server_integration(tmp_path):
         srv.stop()
 
 
+def test_read_mode_run_only_http_and_weather(tmp_path):
+    port = free_port()
+    d = make_daemon(tmp_path, mode="read", port=port)
+    stop = threading.Event()
+    t = threading.Thread(target=d.run, args=(stop,), daemon=True)
+    t.start()
+    try:
+        deadline = time.time() + 5
+        while not (tmp_path / "logs" / "addr.txt").exists() and time.time() < deadline:
+            time.sleep(0.02)
+        time.sleep(0.2)
+        # read 模式不画屏
+        assert not (tmp_path / "frame.png").exists()
+        assert d._calls == []
+        with urllib.request.urlopen("http://127.0.0.1:%d/healthz" % port, timeout=5) as r:
+            assert json.loads(r.read().decode())["mode"] == "read"
+    finally:
+        stop.set()
+        t.join(timeout=3)
+    assert not t.is_alive()
+    d.server.stop()
+
+
 def test_main_env_and_mode(tmp_path, monkeypatch):
     import main as main_mod
 

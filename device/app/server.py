@@ -421,9 +421,10 @@ def make_handler(app):
             if target not in ("info", "read"):
                 raise ApiError(400, "invalid_request", "mode 必须是 info 或 read")
             switched = app.switch_mode(target)
-            self._json(200, {"mode": target, "switched": switched})
             if switched:
+                # 先排退出再回响应：退出有 exit_delay，保证客户端先拿到 200
                 app.schedule_exit()
+            self._json(200, {"mode": target, "switched": switched})
 
         # ---------------- 状态 / 设置 / 城市
 
@@ -630,9 +631,10 @@ def make_handler(app):
             if target not in ("info", "read"):
                 raise ApiError(400, "invalid_request", "mode 必须是 info 或 read")
             switched = app.switch_mode(target)
-            self._json(200, {"mode": target, "switched": switched})
             if switched:
+                # 先排退出再回响应：退出有 exit_delay，保证客户端先拿到 200
                 app.schedule_exit()
+            self._json(200, {"mode": target, "switched": switched})
 
         def _screen_page(self):
             payload = self._read_json()

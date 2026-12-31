@@ -84,6 +84,11 @@ class Daemon:
             mode = modefile.MODE_INFO
         self.mode = mode
         self.cfg["runtime"]["mode"] = mode
+        try:
+            # 首次启动就把默认配置（含随机 token）落盘，保证二维码里的 token 重启不变
+            self.save()
+        except OSError:
+            pass
         self.port = port if port is not None else int(
             self.cfg["settings"]["http"].get("port", 8080))
         self.ip_fn = ip_fn or local_ip
@@ -384,10 +389,11 @@ class Daemon:
         self.write_addr()
         threading.Thread(target=self.run_weather_loop, args=(stop,),
                          name="weather", daemon=True).start()
-        if self.mode == modefile.MODE_INFO:
-            threading.Thread(target=self.run_touch_loop, args=(stop,),
-                             name="touch", daemon=True).start()
-            self.run_info_loop(stop)
-        else:
+        if self.mode == modefile.MODE_READ:
+            # read 模式不画屏、不读触摸（framework 在跑），只跑 HTTP + 天气
             while not stop.is_set():
                 stop.wait(1.0)
+            return
+        threading.Thread(target=self.run_touch_loop, args=(stop,),
+                         name="touch", daemon=True).start()
+        self.run_info_loop(stop)
