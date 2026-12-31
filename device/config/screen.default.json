@@ -1,0 +1,6 @@
+{
+  "waveform_bw": "DU",
+  "waveform_gray": "GC16",
+  "full_refresh_min": 10,
+  "full_refresh_flash": false
+}
