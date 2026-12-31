@@ -2,10 +2,15 @@
 # 由书库入口 entry.sh 触发：读 /mnt/us/infoscreen/data/next-action，执行对应脚本。
 # next-action 里可以写多个动作（空格或换行分隔），按顺序执行，第一个失败就停——
 # 每触发一次都要人工插拔一次 USB，能一次跑完的就不拆成两次。
+#
+# 每个动作在「执行之前」就从 next-action 里划掉（失败再放回去）：
+# framework 重启后书库入口 app 可能被自动重新拉起（实测约 30 秒后重跑一次），
+# 如果动作还留在 next-action 里，就会一遍遍重跑（probe-refresh 会一直停 framework）。
 # 用法：sh /mnt/us/infoscreen/bin/dispatch.sh [--dry-run]
 set -eu
 
 BASE=${INFOSCREEN_BASE:-/mnt/us/infoscreen}
+ACTION_FILE=$BASE/data/next-action
 DRY=0
 [ "${1:-}" = "--dry-run" ] && DRY=1
 
@@ -19,10 +24,21 @@ run() {
 
 [ "$DRY" = 1 ] && echo "# dry-run"
 
-actions=$(cat "$BASE/data/next-action" 2>/dev/null || echo bootstrap)
-[ -n "$actions" ] || actions=bootstrap
+if [ -f "$ACTION_FILE" ]; then
+  actions=$(cat "$ACTION_FILE" 2>/dev/null || true)
+else
+  actions=bootstrap
+fi
 
-for action in $actions; do
+set -- $actions
+if [ $# -eq 0 ]; then
+  echo "[dispatch] next-action 为空，没有要执行的动作"
+  exit 0
+fi
+
+while [ $# -gt 0 ]; do
+  action=$1
+  shift
   script=""
   arg=""
   case "$action" in
@@ -40,13 +56,28 @@ for action in $actions; do
     remove-autostart) script=$BASE/bin/install-autostart.sh; arg=remove ;;
     start) script=$BASE/bin/infoscreen.sh; arg=start ;;
     stop) script=$BASE/bin/infoscreen.sh; arg=stop ;;
+    restore) script=$BASE/bin/restore.sh ;;
     *) echo "未知动作：$action" >&2; exit 1 ;;
   esac
 
   echo "[dispatch] action=$action script=$script arg=$arg"
+  if [ "$DRY" = 0 ]; then
+    if [ $# -gt 0 ]; then
+      printf '%s\n' "$*" > "$ACTION_FILE"
+    else
+      : > "$ACTION_FILE"
+    fi
+  fi
   if [ -n "$arg" ]; then
-    run sh "$script" "$arg"
+    if ! run sh "$script" "$arg"; then failed=1; else failed=0; fi
   else
-    run sh "$script"
+    if ! run sh "$script"; then failed=1; else failed=0; fi
+  fi
+  if [ "$failed" = 1 ]; then
+    # 失败的动作放回去，下次触发从它重试
+    if [ "$DRY" = 0 ]; then
+      if [ $# -gt 0 ]; then printf '%s\n' "$action $*" > "$ACTION_FILE"; else printf '%s\n' "$action" > "$ACTION_FILE"; fi
+    fi
+    exit 1
   fi
 done

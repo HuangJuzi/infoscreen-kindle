@@ -145,3 +145,53 @@ def test_entry_script_escalates_and_detaches():
     assert "setsid" in text
     assert "dispatch.sh" in text
     assert "# Name:" in text  # sh_integration 用它当书库里的显示名
+
+
+def _fake_dispatch_base(tmp_path):
+    base = tmp_path / "infoscreen"
+    (base / "data").mkdir(parents=True)
+    (base / "bin").mkdir(parents=True)
+    (base / "bin" / "probe-env.sh").write_text("#!/bin/sh\necho ran-env\n", encoding="utf-8")
+    (base / "bin" / "probe-fbink.sh").write_text("#!/bin/sh\necho ran-fbink\n", encoding="utf-8")
+    return base
+
+
+def test_dispatch_consumes_action_before_running(tmp_path):
+    """动作执行前就从 next-action 划掉：入口被重复拉起时不能重跑同一个动作。"""
+    base = _fake_dispatch_base(tmp_path)
+    (base / "data" / "next-action").write_text("probe-env\n", encoding="utf-8")
+    env = dict(os.environ)
+    env["INFOSCREEN_BASE"] = str(base)
+
+    r = subprocess.run(
+        ["sh", str(ROOT / "device" / "bin" / "dispatch.sh")],
+        capture_output=True, text=True, env=env,
+    )
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "ran-env" in r.stdout
+    assert (base / "data" / "next-action").read_text(encoding="utf-8").strip() == ""
+
+    # 再触发一次：什么都不做
+    r2 = subprocess.run(
+        ["sh", str(ROOT / "device" / "bin" / "dispatch.sh")],
+        capture_output=True, text=True, env=env,
+    )
+    assert r2.returncode == 0, r2.stdout + r2.stderr
+    assert "ran-env" not in r2.stdout
+
+
+def test_dispatch_puts_failed_action_back(tmp_path):
+    """失败的动作放回 next-action，下次触发从它重试，后面的动作不丢。"""
+    base = _fake_dispatch_base(tmp_path)
+    (base / "bin" / "probe-env.sh").write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    (base / "data" / "next-action").write_text("probe-env probe-fbink\n", encoding="utf-8")
+    env = dict(os.environ)
+    env["INFOSCREEN_BASE"] = str(base)
+
+    r = subprocess.run(
+        ["sh", str(ROOT / "device" / "bin" / "dispatch.sh")],
+        capture_output=True, text=True, env=env,
+    )
+    assert r.returncode != 0
+    assert "ran-fbink" not in r.stdout
+    assert (base / "data" / "next-action").read_text(encoding="utf-8").split() == ["probe-env", "probe-fbink"]
