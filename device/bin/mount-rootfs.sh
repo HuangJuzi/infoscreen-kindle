@@ -66,6 +66,8 @@ if [ "$DRY" = 0 ] && is_mounted "$MNT/host"; then
 fi
 bind "$BASE/data" "$MNT/data"
 bind "$BASE/app" "$MNT/app"
+bind "$BASE/assets" "$MNT/assets"
+bind "$BASE/web" "$MNT/web"
 if [ -f /etc/resolv.conf ] && [ -d "$MNT/etc" ]; then
   bind /etc/resolv.conf "$MNT/etc/resolv.conf"
 fi

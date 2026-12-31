@@ -21,7 +21,7 @@ run() {
 [ "$DRY" = 1 ] && echo "# dry-run"
 
 for m in \
-  "$MNT/etc/resolv.conf" "$MNT/app" "$MNT/data" \
+  "$MNT/etc/resolv.conf" "$MNT/app" "$MNT/assets" "$MNT/web" "$MNT/data" \
   "$MNT/host/mnt/us" "$MNT/host" \
   "$MNT/tmp" "$MNT/dev" "$MNT/sys" "$MNT/proc" "$MNT"
 do

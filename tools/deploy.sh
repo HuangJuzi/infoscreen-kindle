@@ -30,12 +30,20 @@ run() {
 [ "$DRY" = 1 ] && echo "# dry-run"
 
 run mkdir -p "$DST/bin" "$DST/app" "$DST/bootstrap" "$DST/upstart" "$DST/config" "$DST/data/logs" "$DST/logs" "$DST/push"
+run mkdir -p "$DST/assets/fonts" "$DST/assets/icons" "$DST/web"
 run mkdir -p "$USB/documents"
 run cp "$REPO"/device/bin/*.sh "$REPO"/device/bin/framework.lib "$DST/bin/"
 run cp "$REPO"/device/app/*.py "$DST/app/"
+run cp "$REPO"/device/app/*.json "$DST/app/" 2>/dev/null || true
 run cp "$REPO"/device/bootstrap/bootstrap.sh "$REPO"/device/bootstrap/*.html "$DST/bootstrap/"
 run cp "$REPO"/device/upstart/infoscreen.conf "$DST/upstart/"
 run cp "$REPO"/device/config/screen.default.json "$DST/config/"
+# 字体 / 图标 / 手机管理页：vfat 上的普通文件，chroot 里通过 bind 挂成 /assets、/web
+run cp "$REPO"/device/assets/fonts/*.ttf "$DST/assets/fonts/"
+run cp "$REPO"/device/assets/icons/*.png "$DST/assets/icons/"
+if [ -d "$REPO/device/web" ]; then
+  run cp -R "$REPO/device/web/." "$DST/web/"
+fi
 # 入口：书库里可点的脚本条目 + emergency 启动器目标 + 老式 ;log runme（同一份 entry.sh）
 run cp "$REPO"/device/entry/entry.sh "$USB/documents/infoscreen.sh"
 run cp "$REPO"/device/entry/entry.sh "$USB/emergency.sh"
