@@ -3,9 +3,9 @@
 # 用法：sh /mnt/us/infoscreen/bin/install-autostart.sh install|remove [--dry-run]
 set -eu
 
-BASE=/mnt/us/infoscreen
+BASE=${INFOSCREEN_BASE:-/mnt/us/infoscreen}
 SRC=$BASE/upstart/infoscreen.conf
-DST=/etc/upstart/infoscreen.conf
+DST=${INFOSCREEN_UPSTART_DIR:-/etc/upstart}/infoscreen.conf
 
 DRY=0
 for a in "$@"; do

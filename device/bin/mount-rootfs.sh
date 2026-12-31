@@ -3,9 +3,10 @@
 # 用法：sh /mnt/us/infoscreen/bin/mount-rootfs.sh [--dry-run]
 set -eu
 
-BASE=/mnt/us/infoscreen
+BASE=${INFOSCREEN_BASE:-/mnt/us/infoscreen}
 IMG=$BASE/alpine.img
 MNT=$BASE/rootfs
+MOUNTS=${INFOSCREEN_MOUNTS:-/proc/mounts}
 DRY=0
 [ "${1:-}" = "--dry-run" ] && DRY=1
 
@@ -19,9 +20,24 @@ run() {
 
 [ "$DRY" = 1 ] && echo "# dry-run"
 
-is_mounted() { grep -qs " $1 " /proc/mounts; }
+is_mounted() { grep -qs " $1 " "$MOUNTS"; }
+
+dev_of() { stat -c %d "$1" 2>/dev/null || echo "?"; }
+
+# 已挂载但源和目标的 st_dev 不一致：说明是 USB 拔插前留下的旧 bind 挂载
+# （/mnt/us 重新挂载后换了 superblock），必须卸掉重挂。
+is_stale_bind() {  # is_stale_bind SRC DST
+  [ "$DRY" = 1 ] && return 1
+  is_mounted "$2" || return 1
+  s=$(dev_of "$1")
+  d=$(dev_of "$2")
+  [ "$s" != "?" ] && [ "$d" != "?" ] && [ "$s" != "$d" ]
+}
 
 bind() {  # bind SRC DST
+  if is_stale_bind "$1" "$2"; then
+    run umount -l "$2" 2>/dev/null || true
+  fi
   if ! is_mounted "$2"; then
     if [ -f "$1" ]; then
       # 绑定单个文件时，目标必须是个文件；mkdir 会把它变成目录导致 mount 失败。
@@ -50,7 +66,7 @@ if [ "$DRY" = 0 ] && is_mounted "$MNT/host"; then
 fi
 bind "$BASE/data" "$MNT/data"
 bind "$BASE/app" "$MNT/app"
-if [ -f /etc/resolv.conf ]; then
+if [ -f /etc/resolv.conf ] && [ -d "$MNT/etc" ]; then
   bind /etc/resolv.conf "$MNT/etc/resolv.conf"
 fi
 

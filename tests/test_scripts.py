@@ -298,3 +298,305 @@ def test_framework_stop_tolerates_already_stopped(tmp_path):
     assert r.returncode == 0
     assert "stop 失败" not in r.stderr
     assert "本来就没在运行" in r.stdout
+
+
+# ---- USB 拔插恢复：/mnt/us 重新挂载后旧进程/旧挂载必须清干净 ----
+
+def _fake_infoscreen_base(tmp_path):
+    base = tmp_path / "infoscreen"
+    (base / "bin").mkdir(parents=True)
+    (base / "data").mkdir()
+    (base / "logs").mkdir()
+    (base / "run").mkdir()
+    (base / "data" / "mode").write_text("info\n", encoding="utf-8")
+    (base / "bin" / "framework.lib").write_text(
+        (ROOT / "device" / "bin" / "framework.lib").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    calls = tmp_path / "calls.log"
+    for name in ("umount-rootfs.sh", "mount-rootfs.sh"):
+        p = base / "bin" / name
+        p.write_text(f"#!/bin/sh\necho {name} >> {calls}\n", encoding="utf-8")
+    daemon_started = tmp_path / "daemon.log"
+    (base / "bin" / "chroot-run.sh").write_text(
+        f"#!/bin/sh\necho daemon-start >> {daemon_started}\nexec sleep 30\n",
+        encoding="utf-8",
+    )
+    # loop 会按 $BASE/bin/infoscreen.sh 重新拉起自己，所以测试里也把它拷进去
+    (base / "bin" / "infoscreen.sh").write_text(
+        (ROOT / "device" / "bin" / "infoscreen.sh").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    return base, calls, daemon_started
+
+
+def _wait_for(pred, timeout=5.0):
+    import time
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        if pred():
+            return True
+        time.sleep(0.1)
+    return False
+
+
+def _alive(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+def _start_env(base, tmp_path, extra=None):
+    env = dict(os.environ)
+    env.update({
+        "INFOSCREEN_BASE": str(base),
+        "INFOSCREEN_UPSTART_DIR": str(tmp_path / "no-upstart"),
+        "INFOSCREEN_STOP_BIN": "/bin/true",
+        "INFOSCREEN_START_BIN": "/bin/true",
+        "FRAMEWORK_STOP_WAIT": "0",
+        "FRAMEWORK_STOP_SETTLE": "0",
+    })
+    if extra:
+        env.update(extra)
+    return env
+
+
+def test_infoscreen_start_restarts_stale_loop(tmp_path):
+    """USB 拔插后旧 loop 进程还活着（pidfile 有效），start 不能只看到「已在运行」就返回。
+
+    旧 loop 继承的 /mnt/us 挂载和日志 fd 都指向旧挂载，必须停掉旧 loop/守护进程、
+    重卸重挂 rootfs，再起新循环，否则 framework 被停而屏幕全白。
+    """
+    base, calls, daemon_started = _fake_infoscreen_base(tmp_path)
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    stale = subprocess.Popen(["sleep", "60"])
+    stale_daemon = subprocess.Popen(
+        [sys.executable, "-c", "import time; time.sleep(60)", "/app/main.py"]
+    )
+    (fake_bin / "ps").write_text(
+        f"#!/bin/sh\necho '{stale_daemon.pid} python3 /app/main.py --mode info'\n",
+        encoding="utf-8",
+    )
+    (fake_bin / "ps").chmod(0o755)
+    env = _start_env(base, tmp_path, {"PATH": f"{fake_bin}:{os.environ['PATH']}"})
+    (base / "run" / "infoscreen.pid").write_text(f"{stale.pid}\n", encoding="utf-8")
+    new_loop_pid = None
+    try:
+        r = subprocess.run(
+            ["sh", str(base / "bin" / "infoscreen.sh"), "start"],
+            capture_output=True, text=True, env=env,
+        )
+        assert r.returncode == 0, r.stdout + r.stderr
+
+        def new_loop_up():
+            try:
+                pid = int((base / "run" / "infoscreen.pid").read_text().strip())
+            except (OSError, ValueError):
+                return False
+            return pid != stale.pid and _alive(pid)
+
+        assert _wait_for(new_loop_up), r.stdout + r.stderr
+        new_loop_pid = int((base / "run" / "infoscreen.pid").read_text().strip())
+        assert _wait_for(daemon_started.exists)
+        assert _wait_for(lambda: stale.poll() is not None)
+        assert _wait_for(lambda: stale_daemon.poll() is not None)
+        assert calls.read_text().splitlines() == ["umount-rootfs.sh", "mount-rootfs.sh"]
+        assert _wait_for(lambda: (base / "run" / "daemon.pid").exists())
+        daemon_pid = int((base / "run" / "daemon.pid").read_text().strip())
+
+        r = subprocess.run(
+            ["sh", str(base / "bin" / "infoscreen.sh"), "stop"],
+            capture_output=True, text=True, env=env,
+        )
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert _wait_for(lambda: not _alive(new_loop_pid))
+        assert _wait_for(lambda: not _alive(daemon_pid))
+        assert not (base / "run" / "infoscreen.pid").exists()
+        assert not (base / "run" / "daemon.pid").exists()
+    finally:
+        for p in (stale, stale_daemon):
+            if _alive(p.pid):
+                p.kill()
+        if new_loop_pid and _alive(new_loop_pid):
+            os.kill(new_loop_pid, 9)
+
+
+def test_infoscreen_start_dry_run_cleans_before_mounting(tmp_path):
+    base, calls, _ = _fake_infoscreen_base(tmp_path)
+    stale = subprocess.Popen(["sleep", "60"])
+    try:
+        (base / "run" / "infoscreen.pid").write_text(f"{stale.pid}\n", encoding="utf-8")
+        env = dict(os.environ)
+        env["INFOSCREEN_BASE"] = str(base)
+        r = subprocess.run(
+            ["sh", str(base / "bin" / "infoscreen.sh"), "start", "--dry-run"],
+            capture_output=True, text=True, env=env,
+        )
+        assert r.returncode == 0, r.stdout + r.stderr
+        out = r.stdout
+        assert out.splitlines()[0] == "# dry-run"
+        assert f"# dry-run: kill {stale.pid}" in out
+        assert out.index("umount-rootfs.sh") < out.index("mount-rootfs.sh") < out.index("infoscreen.sh loop")
+    finally:
+        stale.kill()
+
+
+def test_umount_rootfs_tolerates_failures_with_lazy_fallback(tmp_path):
+    """USB 拔插后旧挂载可能卸不掉（设备忙），单个失败不能让整个脚本中止。"""
+    base = tmp_path / "infoscreen"
+    mnt = base / "rootfs"
+    mounts = [
+        f"{mnt}/etc/resolv.conf", f"{mnt}/app", f"{mnt}/data",
+        f"{mnt}/host/mnt/us", f"{mnt}/host", f"{mnt}/tmp", f"{mnt}/dev",
+        f"{mnt}/sys", f"{mnt}/proc", str(mnt),
+    ]
+    mounts_file = tmp_path / "mounts"
+    mounts_file.write_text("".join(f"dev {m} ext3 rw 0 0\n" for m in mounts), encoding="utf-8")
+    log = tmp_path / "umount.log"
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    (fake_bin / "umount").write_text(
+        "#!/bin/sh\n"
+        f'if [ "$1" = -l ]; then echo lazy $2 >> {log}; exit 0; fi\n'
+        f'case "$1" in */app) echo fail $1 >> {log}; exit 1 ;; esac\n'
+        f"echo normal $1 >> {log}\n",
+        encoding="utf-8",
+    )
+    (fake_bin / "umount").chmod(0o755)
+    env = dict(os.environ)
+    env.update({
+        "INFOSCREEN_BASE": str(base),
+        "INFOSCREEN_MOUNTS": str(mounts_file),
+        "PATH": f"{fake_bin}:{env['PATH']}",
+    })
+    r = subprocess.run(
+        ["sh", str(ROOT / "device" / "bin" / "umount-rootfs.sh")],
+        capture_output=True, text=True, env=env,
+    )
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "[umount] ok" in r.stdout
+    lines = log.read_text().splitlines()
+    assert f"fail {mnt}/app" in lines
+    assert f"lazy {mnt}/app" in lines
+    assert f"normal {mnt}/data" in lines
+    assert f"normal {mnt}" in lines
+
+
+def test_mount_rootfs_rebinds_stale_bind_mounts(tmp_path):
+    """USB 拔插后 /mnt/us 换了 superblock，旧 bind 挂载 st_dev 对不上，要卸掉重挂。"""
+    base = tmp_path / "infoscreen"
+    mnt = base / "rootfs"
+    (base / "data").mkdir(parents=True)
+    (base / "app").mkdir()
+    mnt.mkdir()
+    mounts = [
+        str(mnt), f"{mnt}/proc", f"{mnt}/sys", f"{mnt}/dev", f"{mnt}/tmp",
+        f"{mnt}/host", f"{mnt}/host/mnt/us", f"{mnt}/data", f"{mnt}/app",
+    ]
+    mounts_file = tmp_path / "mounts"
+    mounts_file.write_text("".join(f"dev {m} ext3 rw 0 0\n" for m in mounts), encoding="utf-8")
+    log = tmp_path / "ops.log"
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    (fake_bin / "mount").write_text(f"#!/bin/sh\necho mount $* >> {log}\n", encoding="utf-8")
+    (fake_bin / "umount").write_text(
+        "#!/bin/sh\n"
+        f'if [ "$1" = -l ]; then echo "umount $*" >> {log}; '
+        f'grep -v " $2 " {mounts_file} > {mounts_file}.tmp; mv {mounts_file}.tmp {mounts_file}; exit 0; fi\n'
+        f"echo umount $* >> {log}\n",
+        encoding="utf-8",
+    )
+    (fake_bin / "stat").write_text(
+        "#!/bin/sh\n"
+        'for a in "$@"; do p=$a; done\n'
+        f'case "$p" in {mnt}/data) echo 10:1 ;; {base}/data) echo 20:1 ;; *) echo 1:1 ;; esac\n',
+        encoding="utf-8",
+    )
+    for f in ("mount", "umount", "stat"):
+        (fake_bin / f).chmod(0o755)
+    env = dict(os.environ)
+    env.update({
+        "INFOSCREEN_BASE": str(base),
+        "INFOSCREEN_MOUNTS": str(mounts_file),
+        "PATH": f"{fake_bin}:{env['PATH']}",
+    })
+    r = subprocess.run(
+        ["sh", str(ROOT / "device" / "bin" / "mount-rootfs.sh")],
+        capture_output=True, text=True, env=env,
+    )
+    assert r.returncode == 0, r.stdout + r.stderr
+    ops = log.read_text().splitlines()
+    assert f"umount -l {mnt}/data" in ops
+    assert f"mount --bind {base}/data {mnt}/data" in ops
+    assert f"mount --bind /proc {mnt}/proc" not in ops
+
+
+def test_install_autostart_honors_upstart_dir(tmp_path):
+    base = tmp_path / "infoscreen"
+    (base / "upstart").mkdir(parents=True)
+    (base / "upstart" / "infoscreen.conf").write_text("conf\n", encoding="utf-8")
+    upstart_dir = tmp_path / "etc-upstart"
+    upstart_dir.mkdir()
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    (fake_bin / "mntroot").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    (fake_bin / "mntroot").chmod(0o755)
+    env = dict(os.environ)
+    env.update({
+        "INFOSCREEN_BASE": str(base),
+        "INFOSCREEN_UPSTART_DIR": str(upstart_dir),
+        "PATH": f"{fake_bin}:{env['PATH']}",
+    })
+    r = subprocess.run(
+        ["sh", str(ROOT / "device" / "bin" / "install-autostart.sh"), "install"],
+        capture_output=True, text=True, env=env,
+    )
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert (upstart_dir / "infoscreen.conf").read_text() == "conf\n"
+
+
+def test_infoscreen_start_syncs_changed_upstart_conf(tmp_path):
+    """设备上装的还是旧版 upstart 配置时，start 顺手同步成仓库版本并跑掉排队动作。"""
+    base, calls, daemon_started = _fake_infoscreen_base(tmp_path)
+    (base / "upstart").mkdir()
+    new_conf = "# new conf\n"
+    (base / "upstart" / "infoscreen.conf").write_text(new_conf, encoding="utf-8")
+    upstart_dir = tmp_path / "etc-upstart"
+    upstart_dir.mkdir()
+    (upstart_dir / "infoscreen.conf").write_text("# old conf\n", encoding="utf-8")
+    for name in ("install-autostart.sh", "dispatch.sh"):
+        (base / "bin" / name).write_text(
+            (ROOT / "device" / "bin" / name).read_text(encoding="utf-8"), encoding="utf-8"
+        )
+    (base / "data" / "next-action").write_text("probe-env\n", encoding="utf-8")
+    (base / "bin" / "probe-env.sh").write_text(
+        f"#!/bin/sh\necho ran-probe >> {tmp_path}/probe.log\n", encoding="utf-8"
+    )
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    (fake_bin / "mntroot").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    (fake_bin / "mntroot").chmod(0o755)
+    (fake_bin / "ps").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    (fake_bin / "ps").chmod(0o755)
+    env = _start_env(base, tmp_path, {
+        "INFOSCREEN_UPSTART_DIR": str(upstart_dir),
+        "PATH": f"{fake_bin}:{os.environ['PATH']}",
+    })
+    try:
+        r = subprocess.run(
+            ["sh", str(base / "bin" / "infoscreen.sh"), "start"],
+            capture_output=True, text=True, env=env,
+        )
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert (upstart_dir / "infoscreen.conf").read_text() == new_conf
+        assert (tmp_path / "probe.log").read_text().strip() == "ran-probe"
+        assert (base / "data" / "next-action").read_text().strip() == ""
+        assert _wait_for(daemon_started.exists)
+    finally:
+        subprocess.run(
+            ["sh", str(base / "bin" / "infoscreen.sh"), "stop"],
+            capture_output=True, text=True, env=env,
+        )

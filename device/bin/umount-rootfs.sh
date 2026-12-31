@@ -1,10 +1,11 @@
 #!/bin/sh
-# 卸载 mount-rootfs.sh 挂的所有东西（逆序）。
+# 卸载 mount-rootfs.sh 挂的所有东西（逆序）。卸不掉时退到懒卸载（-l），单个失败不中止。
 # 用法：sh /mnt/us/infoscreen/bin/umount-rootfs.sh [--dry-run]
 set -eu
 
-BASE=/mnt/us/infoscreen
+BASE=${INFOSCREEN_BASE:-/mnt/us/infoscreen}
 MNT=$BASE/rootfs
+MOUNTS=${INFOSCREEN_MOUNTS:-/proc/mounts}
 DRY=0
 [ "${1:-}" = "--dry-run" ] && DRY=1
 
@@ -23,8 +24,17 @@ for m in \
   "$MNT/host/mnt/us" "$MNT/host" \
   "$MNT/tmp" "$MNT/dev" "$MNT/sys" "$MNT/proc" "$MNT"
 do
-  if grep -qs " $m " /proc/mounts; then
-    run umount "$m"
+  if grep -qs " $m " "$MOUNTS"; then
+    if [ "$DRY" = 1 ]; then
+      run umount "$m"
+      continue
+    fi
+    # 设备忙时普通 umount 会失败；退到懒卸载，下次 mount-rootfs 会重新 bind
+    if ! umount "$m" 2>/dev/null; then
+      if ! umount -l "$m" 2>/dev/null; then
+        echo "[umount] $m 卸不掉（继续）" >&2
+      fi
+    fi
   fi
 done
 

@@ -6,11 +6,13 @@
 #   sh /mnt/us/infoscreen/bin/infoscreen.sh loop [--dry-run]   （内部使用）
 set -eu
 
-BASE=/mnt/us/infoscreen
+BASE=${INFOSCREEN_BASE:-/mnt/us/infoscreen}
 RUN=$BASE/run
 PIDFILE=$RUN/infoscreen.pid
+DAEMONPID=$RUN/daemon.pid
 MODEFILE=$BASE/data/mode
 LOGFILE=$BASE/logs/infoscreen.log
+UPSTART_DIR=${INFOSCREEN_UPSTART_DIR:-/etc/upstart}
 
 DRY=0
 for a in "$@"; do
@@ -35,6 +37,80 @@ run() {
   fi
 }
 
+# 列出残留的守护进程 pid（按命令行匹配 /app/main.py；entry.sh/dispatch.sh 里没有这个串）
+daemon_pids() {
+  if [ -f "$DAEMONPID" ]; then
+    pid=$(cat "$DAEMONPID" 2>/dev/null || true)
+    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+      echo "$pid"
+    fi
+  fi
+  # ps 的输出格式随 busybox 版本不同（有的第一列是 USER），取行里第一个纯数字字段当 pid
+  ps 2>/dev/null | grep "[a]pp/main.py" | while read -r line; do
+    for f in $line; do
+      case "$f" in
+        *[!0-9]*) ;;
+        *) echo "$f"; break ;;
+      esac
+    done
+  done
+}
+
+# 杀掉 pid 并等它退出，等不到就 KILL（PIDFILE 里的 pid 可能是旧进程，绝不能留着）
+kill_wait() {  # kill_wait PID
+  pid=$1
+  [ -n "$pid" ] || return 0
+  if ! kill -0 "$pid" 2>/dev/null; then
+    return 0
+  fi
+  run kill "$pid" 2>/dev/null || true
+  if [ "$DRY" = 1 ]; then
+    run sleep 1
+    return 0
+  fi
+  i=0
+  while [ "$i" -lt 5 ] && kill -0 "$pid" 2>/dev/null; do
+    sleep 1
+    i=$((i + 1))
+  done
+  if kill -0 "$pid" 2>/dev/null; then
+    kill -9 "$pid" 2>/dev/null || true
+    sleep 1
+  fi
+}
+
+# 清掉旧 loop 和旧守护进程。USB 拔插后 /mnt/us 换了挂载，旧进程的 bind 挂载和日志 fd
+# 都指向旧挂载：只靠 pidfile 判断「已在运行」会留下一个什么也写不进去的僵尸循环。
+cleanup_old() {
+  if [ -f "$PIDFILE" ]; then
+    kill_wait "$(cat "$PIDFILE" 2>/dev/null || true)"
+  fi
+  for pid in $(daemon_pids); do
+    kill_wait "$pid"
+  done
+  if [ "$DRY" = 1 ]; then
+    run rm -f "$PIDFILE" "$DAEMONPID"
+  else
+    rm -f "$PIDFILE" "$DAEMONPID"
+  fi
+}
+
+# 设备上装的 upstart 配置与仓库版本不一致时同步过去（旧版配置会直接 /sbin/stop framework）
+sync_upstart() {
+  src=$BASE/upstart/infoscreen.conf
+  dst=$UPSTART_DIR/infoscreen.conf
+  if [ -f "$src" ] && [ -d "$UPSTART_DIR" ] && ! cmp -s "$src" "$dst" 2>/dev/null; then
+    run sh "$BASE/bin/install-autostart.sh" install
+  fi
+}
+
+# 跑掉 data/next-action 里排队的动作（USB 插拔后 kmc bridge 不一定再跑 emergency.sh）
+run_pending() {
+  if [ -f "$BASE/data/next-action" ] && [ -s "$BASE/data/next-action" ]; then
+    run sh "$BASE/bin/dispatch.sh"
+  fi
+}
+
 loop() {
   mkdir -p "$RUN"
   echo $$ > "$PIDFILE"
@@ -42,6 +118,12 @@ loop() {
   trap 'if [ -n "$child" ]; then kill "$child" 2>/dev/null || true; fi; exit 0' TERM INT
   mode=$(cat "$MODEFILE" 2>/dev/null || echo info)
   while true; do
+    # 每轮重新打开日志：/mnt/us 重新挂载后旧的日志 fd 指向旧挂载，再写也到不了新日志里
+    # USB 插着时 /mnt/us 是卸掉的，打不开就等一会儿（拔出后 framework_ready 会重启整个循环）
+    if ! exec >> "$LOGFILE" 2>&1; then
+      sleep 5
+      continue
+    fi
     if [ "$mode" = info ]; then
       framework_stop
     else
@@ -51,9 +133,11 @@ loop() {
     # 没有 app 包，直接按路径跑才能 import 到同目录的 fbink / modefile。
     sh "$BASE/bin/chroot-run.sh" /usr/bin/python3 /app/main.py --mode "$mode" &
     child=$!
+    echo "$child" > "$DAEMONPID"
     rc=0
     wait "$child" || rc=$?
     child=""
+    rm -f "$DAEMONPID"
     if [ "$rc" -eq 42 ]; then
       if [ "$mode" = info ]; then mode=read; else mode=info; fi
       continue
@@ -65,24 +149,19 @@ loop() {
 
 start() {
   run mkdir -p "$RUN" "$BASE/logs"
-  if [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
-    echo "[infoscreen] 已在运行 pid=$(cat "$PIDFILE")"
-    return 0
-  fi
-  # 重启后 rootfs 还没挂（probe 脚本都是自己挂的，包装循环之前没人管）；
-  # loop 里的 chroot-run 依赖挂载，所以在这里挂好再起循环。mount-rootfs.sh 是幂等的。
+  cleanup_old
+  # 先卸掉旧挂载（USB 拔插后旧的 /mnt/us bind 和 rootfs 挂载都失效了），再重挂。
+  # 不卸只靠 mount-rootfs 的幂等判断会把旧挂载当成还在，chroot 里看到的是旧 /mnt/us。
+  run sh "$BASE/bin/umount-rootfs.sh"
   run sh "$BASE/bin/mount-rootfs.sh"
+  sync_upstart
+  run_pending
   run sh -c "setsid nohup sh $BASE/bin/infoscreen.sh loop >> $LOGFILE 2>&1 &"
   echo "[infoscreen] 已启动"
 }
 
 stop() {
-  if [ -f "$PIDFILE" ]; then
-    pid=$(cat "$PIDFILE")
-    run kill "$pid" 2>/dev/null || true
-    run sleep 2
-    run rm -f "$PIDFILE"
-  fi
+  cleanup_old
   echo "[infoscreen] 已停止"
 }
 
