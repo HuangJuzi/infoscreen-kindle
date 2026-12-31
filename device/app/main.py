@@ -9,9 +9,11 @@
 计划 B 会把它换成完整实现（配置、渲染、触摸、天气、完整 API），协议不变。
 """
 import argparse
+import fcntl
 import json
 import os
 import socket
+import struct
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -30,7 +32,28 @@ PORT = int(os.environ.get("INFOSCREEN_PORT", "8080"))
 STATE = {"mode": modefile.MODE_INFO}
 
 
+SIOCGIFADDR = 0x8915
+
+
+def iface_ip(ifname):
+    """用 ioctl 直接问内核要某块网卡的 IPv4 地址（不依赖路由表/网络连通性）。"""
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        packed = struct.pack("256s", ifname.encode("utf-8")[:15])
+        raw = fcntl.ioctl(sock.fileno(), SIOCGIFADDR, packed)
+        return socket.inet_ntoa(raw[20:24])
+    except OSError:
+        return None
+    finally:
+        sock.close()
+
+
 def local_ip():
+    # chroot 里没有外网路由时 UDP connect 会失败退到 127.0.0.1（实测），
+    # 所以先问 wlan0 的地址；再退到 UDP connect，最后才 127.0.0.1。
+    ip = iface_ip("wlan0")
+    if ip and not ip.startswith("127."):
+        return ip
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
         sock.connect(("223.5.5.5", 80))
@@ -39,6 +62,11 @@ def local_ip():
         return "127.0.0.1"
     finally:
         sock.close()
+
+
+def write_addr():
+    with open(ADDR_FILE, "w") as fh:
+        fh.write("%s:%d\n" % (local_ip(), PORT))
 
 
 def render_once():
@@ -124,14 +152,14 @@ def main():
 
     os.makedirs(LOG_DIR, exist_ok=True)
     modefile.write_mode(MODE_PATH, STATE["mode"])
-    with open(ADDR_FILE, "w") as fh:
-        fh.write("%s:%d\n" % (local_ip(), PORT))
+    write_addr()
 
     server = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
 
     if STATE["mode"] == modefile.MODE_INFO:
         while True:
+            write_addr()
             render_once()
             time.sleep(30)
     else:

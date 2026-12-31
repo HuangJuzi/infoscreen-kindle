@@ -3,6 +3,7 @@ import os
 import pathlib
 import re
 import subprocess
+import sys
 
 import pytest
 
@@ -178,6 +179,37 @@ def test_dispatch_consumes_action_before_running(tmp_path):
     )
     assert r2.returncode == 0, r2.stdout + r2.stderr
     assert "ran-env" not in r2.stdout
+
+
+def test_upstart_conf_uses_verified_trigger():
+    """开机自启的触发事件和脚本内容。
+
+    startup 太早（framework 之后还会被拉起）；started framework 时 KPPMainApp 还在初始化，
+    停 framework 会把它打崩（SEGV）；framework_ready 时书库已加载完，停 framework 是干净的。
+    脚本里不能写死 /sbin/stop：要按 data/mode 判断，并且 info 模式下先停 framework 再启动循环。
+    """
+    text = (ROOT / "device" / "upstart" / "infoscreen.conf").read_text(encoding="utf-8")
+    assert "start on framework_ready" in text
+    assert "infoscreen.sh start" in text
+    assert "data/mode" in text
+    assert "/sbin/stop framework" in text
+
+
+def test_local_ip_prefers_wlan0():
+    """chroot 里没有外网路由时 UDP connect 会失败；先问 wlan0，不能退成 127.0.0.1。"""
+    sys.path.insert(0, str(ROOT / "device" / "app"))
+    import main  # noqa: E402
+
+    orig = main.iface_ip
+    try:
+        main.iface_ip = lambda name: "172.29.243.170" if name == "wlan0" else None
+        assert main.local_ip() == "172.29.243.170"
+        main.iface_ip = lambda name: None
+        # 没 wlan0 时退到 UDP connect，再不行才是 127.0.0.1；PC 上至少不能抛异常
+        ip = main.local_ip()
+        assert isinstance(ip, str) and ip
+    finally:
+        main.iface_ip = orig
 
 
 def test_dispatch_puts_failed_action_back(tmp_path):
