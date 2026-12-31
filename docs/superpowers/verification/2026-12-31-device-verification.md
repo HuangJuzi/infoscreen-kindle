@@ -7,7 +7,7 @@
 
 | # | 验证 | 通过标准 | 结论 |
 |---|---|---|---|
-| 0 | 设备上能以 root 执行脚本的入口 | 能跑通一条 `sh` 命令 | 未验证 |
+| 0 | 设备上能以 root 执行脚本的入口 | 能跑通一条 `sh` 命令 | **通过**（见下） |
 | 1 | chroot 能起来 | loop + ext4 + bind mount 成功，chroot 内 `import PIL` 通过 | 未验证 |
 | 2 | chroot 内能调 fbink | 用宿主 loader 跑通一次 `fbink -g` 画图 | 未验证 |
 | 3 | `stop framework` 后触摸可读 | 能读到坐标并完成标定，写出 `data/touch.json` | 未验证 |
@@ -17,6 +17,31 @@
 | 7 | 退出码 42 的模式切换协议 | 切到看书后回到书店，再切回信息屏成功 | 未验证 |
 | 8 | 刷新观感 | 局部刷新清晰、全刷能清残影 | 未验证 |
 | 9 | 电源键手动休眠 / 唤醒 | 唤醒后自动重绘 | 未验证 |
+
+## 验证项 0：root 执行入口（2026-12-31 13:26–13:27，通过）
+
+书库里点「信息屏」（`documents/infoscreen.sh`）和「infoscreen」（`documents/infoscreen.run_emergency`）共 4 次，全部跑通：
+
+```
+$ cat /mnt/us/infoscreen/logs/entry.log
+=== Thu Dec 31 13:26:59 GMT+8:0100 2026 ===
+entry=/mnt/us/documents/infoscreen.sh args=
+uid=0 gid=0
+=== Thu Dec 31 13:27:22 GMT+8:0100 2026 ===
+entry=/mnt/us/emergency.sh args=
+uid=9000 gid=150
+
+$ cat /mnt/us/infoscreen/logs/dispatch.out
+[dispatch] action=bootstrap script=/mnt/us/infoscreen/bootstrap/bootstrap.sh arg=
+[bootstrap] done            # ×4，emergency 那次也成功了 → gandalf 提权有效
+
+$ cat /mnt/us/infoscreen/logs/whoami.txt
+uid: 0
+uname: Linux kindle 3.0.35-lab126 #8 PREEMPT Tue Aug 1 12:49:59 UTC 2023 armv7l GNU/Linux
+```
+
+结论：`sh_integration` 入口本身就是 root；`emergency` 入口是 uid=9000，靠 `/var/local/kmc/bin/su`（gandalf）提权成功。
+浏览器 `nativeBridge` 触发页（三种写法）始终无效，已弃用，文件留着当备用。
 
 ## 标定与选择记录
 
@@ -46,6 +71,7 @@
 ## 设备操作顺序（待在设备上执行）
 
 每一步都是「写 `data/next-action` → 弹出 USB → 在 Kindle 书库里点「信息屏」这个条目 → 需要读结果时再插回 USB」。
+`data/next-action` 可以写多个动作（空格分隔），`dispatch.sh` 按顺序执行、第一个失败就停，所以能合并的步骤合并成一次触发。
 
 **入口是怎么来的**（都是越狱脚本 `jb.sh` 注册的，不依赖浏览器）：
 

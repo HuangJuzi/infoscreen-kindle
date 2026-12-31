@@ -10,8 +10,9 @@
 #   3. /mnt/us/RUNME.sh                 —— 老式 ;log runme（5.12.2 以后原生已失效，留着不花钱）
 #
 # 两个必须注意的点：
-#   * 启动器以「应用用户」身份跑脚本，不是 root。挂载、chroot、停 framework 都要 root，
-#     所以用越狱装的 gandalf（setuid root，链接名 su）提权。
+#   * 实测两种入口身份不同：sh_integration（documents/infoscreen.sh）已经是 uid=0；
+#     emergency（/mnt/us/emergency.sh）是 uid=9000。挂载、chroot、停 framework 都要 root，
+#     所以非 root 时用越狱装的 gandalf（setuid root，链接名 su）提权。
 #   * 启动器在应用卸载时会 kill -9 自己起的子进程（unloadPolicy=unloadOnPause），
 #     所以真正干活的那一步必须脱离会话（setsid）丢到后台，脚本自己立刻退出。
 #

@@ -98,6 +98,42 @@ def test_deploy_copies_every_device_file(tmp_path):
     assert (dst / "push").is_dir()
 
 
+def test_dispatch_runs_multiple_actions_in_order(tmp_path):
+    """next-action 里写多个动作时要按顺序全跑完。
+
+    每触发一次都要人工插拔一次 USB，所以能一次跑完的验证项必须能串起来。
+    """
+    base = tmp_path / "infoscreen"
+    (base / "data").mkdir(parents=True)
+    (base / "data" / "next-action").write_text("probe-env probe-fbink\n", encoding="utf-8")
+
+    env = dict(os.environ)
+    env["INFOSCREEN_BASE"] = str(base)
+    r = subprocess.run(
+        ["sh", str(ROOT / "device" / "bin" / "dispatch.sh"), "--dry-run"],
+        capture_output=True, text=True, env=env,
+    )
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert r.stdout.splitlines()[0] == "# dry-run"
+    assert r.stdout.index("action=probe-env") < r.stdout.index("action=probe-fbink")
+    assert "bin/probe-env.sh" in r.stdout and "bin/probe-fbink.sh" in r.stdout
+
+
+def test_dispatch_rejects_unknown_action(tmp_path):
+    base = tmp_path / "infoscreen"
+    (base / "data").mkdir(parents=True)
+    (base / "data" / "next-action").write_text("rm-rf-everything\n", encoding="utf-8")
+
+    env = dict(os.environ)
+    env["INFOSCREEN_BASE"] = str(base)
+    r = subprocess.run(
+        ["sh", str(ROOT / "device" / "bin" / "dispatch.sh"), "--dry-run"],
+        capture_output=True, text=True, env=env,
+    )
+    assert r.returncode != 0
+    assert "未知动作" in r.stderr
+
+
 def test_entry_script_escalates_and_detaches():
     """入口脚本的两个硬要求：提权到 root、脱离会话后台运行。
 
