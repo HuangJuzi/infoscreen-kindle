@@ -28,9 +28,9 @@
 ## PC 侧完成情况（2026-12-31；设备验证尚未开始）
 
 - rootfs 镜像：`/home/zhijuhuang/kindle-build/alpine.img`（512 MB ext4；rootfs 56 MB / 54 个包）。已用 `debugfs` 核对：python3 3.12.16 符号链接、site-packages 里的 PIL / cnlunar / qrcode、CA 证书包 178673 字节、`Asia/Shanghai` 时区。
-- 设备文件：`device/bin/`（12 个 `.sh` + `framework.lib`）、`device/app/`（9 个 `.py`）、`device/bootstrap/trigger.html`、`device/upstart/infoscreen.conf`、`device/config/screen.default.json`。
-- 自测：`python3 -m pytest tests/ -v` → 66 passed。覆盖：全部 14 个脚本的语法与 `--dry-run`（首行必须是 `# dry-run`、无副作用）、触发页的 nativeBridge 调用、fbink / touchmap / modefile / framediff 的纯逻辑、probe_env 的失败上报。
-- 未执行：所有需要设备参与的动作（拷到 Kindle、弹出 USB、打开触发页、点屏幕、按电源键、重启）。因此上表 10 项仍是「未验证」。
+- 设备文件：`device/bin/`（12 个 `.sh` + `framework.lib`）、`device/app/`（9 个 `.py`）、`device/entry/`（书库入口）、`device/bootstrap/`、`device/upstart/infoscreen.conf`、`device/config/screen.default.json`。
+- 自测：`python3 -m pytest tests/ -q` → 70 passed。覆盖：全部 14 个脚本的语法与 `--dry-run`（首行必须是 `# dry-run`、无副作用）、触发页的 nativeBridge 调用、fbink / touchmap / modefile / framediff 的纯逻辑、probe_env 的失败上报。
+- 未执行：所有需要设备参与的动作（弹出 USB、在书库里点入口、点屏幕、按电源键、重启）。因此上表 10 项仍是「未验证」。
 
 ## 计划执行中修正的偏差
 
@@ -41,15 +41,26 @@
 5. `dispatch.sh` 计划里 `start` / `stop` 不带参数，而 `infoscreen.sh` 不带参数时默认 `status` → 派发时显式传 `start` / `stop`。
 6. `trigger.html` 计划里用固定 `unique_id`，而验证流程要反复触发十几次 → 改成 `"infoscreen-" + Date.now()`，避免被传输管理器当重复请求忽略；加了对应断言。
 7. `tools/deploy.sh` 计划里只拷 `trigger.html`，漏了 `bootstrap/bootstrap.sh`（`dispatch.sh` 的 `bootstrap` 动作要跑它）→ 补上，并新增一条把 `deploy.sh` 真跑进临时目录、断言 `device/` 下每个文件都落地的测试。
+8. **触发方式整体换掉**：浏览器 `nativeBridge` 触发页试了三种写法（动态 `unique_id`、固定 id、逐字照抄越狱页只改命令），`logs/` 始终是空的——而越狱成功那次用的是 **https** 页面，我们一直用的是 `file://`。改用越狱自己注册的命令入口（见下一节），`trigger.html` / `trigger2.html` / `probe-bridge.html` 留作备用。
 
 ## 设备操作顺序（待在设备上执行）
 
-每一步都是「写 `data/next-action` → 弹出 USB → 在 Kindle 浏览器打开 `file:///mnt/us/infoscreen/bootstrap/trigger.html` → 需要读结果时再插回 USB」。
+每一步都是「写 `data/next-action` → 弹出 USB → 在 Kindle 书库里点「信息屏」这个条目 → 需要读结果时再插回 USB」。
+
+**入口是怎么来的**（都是越狱脚本 `jb.sh` 注册的，不依赖浏览器）：
+
+| 书库里的文件 | 注册的启动器 | 实际执行的命令 |
+|---|---|---|
+| `documents/infoscreen.sh` | `tech.hackerdude.shell_integration.launcher`（`GL:*.sh`） | `sh -l "<该文件>"` |
+| `documents/infoscreen.run_emergency` | `org.kindlemodding.emergency_launcher` | `/bin/sh /mnt/us/emergency.sh` |
+| （备用）搜索栏 `;log runme` | `logThis.sh` 桥 | `/mnt/us/RUNME.sh` |
+
+三个目标文件是同一份 `device/entry/entry.sh`：它记下 `id -u`，然后用越狱装的 `gandalf`（setuid root，链接名 `su`）提权，**脱离会话**（`setsid`）把 `dispatch.sh` 丢到后台，自己立刻退出——因为启动器的 `unloadPolicy=unloadOnPause`，应用一卸载就会 `kill -9` 它起的子进程。
 
 | 步 | 动作 | 读什么 | 填报告哪一行 |
 |---|---|---|---|
 | 0 | `sh tools/deploy.sh --with-image` | `bin/` 13 个文件、`app/` 9 个 `.py`、`alpine.img` | — |
-| 1 | `next-action=bootstrap` | `logs/whoami.txt`、`logs/bootstrap.log` | 0 |
+| 1 | `next-action=bootstrap`，书库里点「信息屏」 | `logs/entry.log`（看 `uid`）、`logs/dispatch.out`、`logs/whoami.txt` | 0 |
 | 2 | `next-action=probe-env` | `data/logs/probe_env.json` | 1 |
 | 3 | `next-action=probe-fbink`（看屏幕） | `data/logs/probe_fbink.json` | 2 |
 | 4 | `next-action=probe-touch`（按左上→右上→右下→左下点 4 个圆圈，再随便点 3 下） | `data/logs/probe_touch.json`、`data/touch.json` | 3 |

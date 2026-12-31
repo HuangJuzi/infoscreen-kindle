@@ -1,5 +1,5 @@
 #!/bin/sh
-# 由 trigger.html 触发：读 /mnt/us/infoscreen/data/next-action，执行对应脚本。
+# 由书库入口 entry.sh 触发：读 /mnt/us/infoscreen/data/next-action，执行对应脚本。
 # 用法：sh /mnt/us/infoscreen/bin/dispatch.sh [--dry-run]
 set -eu
 

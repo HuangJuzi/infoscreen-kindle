@@ -30,11 +30,17 @@ run() {
 [ "$DRY" = 1 ] && echo "# dry-run"
 
 run mkdir -p "$DST/bin" "$DST/app" "$DST/bootstrap" "$DST/upstart" "$DST/config" "$DST/data/logs" "$DST/logs" "$DST/push"
+run mkdir -p "$USB/documents"
 run cp "$REPO"/device/bin/*.sh "$REPO"/device/bin/framework.lib "$DST/bin/"
 run cp "$REPO"/device/app/*.py "$DST/app/"
-run cp "$REPO"/device/bootstrap/bootstrap.sh "$REPO"/device/bootstrap/trigger.html "$DST/bootstrap/"
+run cp "$REPO"/device/bootstrap/bootstrap.sh "$REPO"/device/bootstrap/*.html "$DST/bootstrap/"
 run cp "$REPO"/device/upstart/infoscreen.conf "$DST/upstart/"
 run cp "$REPO"/device/config/screen.default.json "$DST/config/"
+# 入口：书库里可点的脚本条目 + emergency 启动器目标 + 老式 ;log runme（同一份 entry.sh）
+run cp "$REPO"/device/entry/entry.sh "$USB/documents/infoscreen.sh"
+run cp "$REPO"/device/entry/entry.sh "$USB/emergency.sh"
+run cp "$REPO"/device/entry/entry.sh "$USB/RUNME.sh"
+run cp "$REPO"/device/entry/infoscreen.run_emergency "$USB/documents/infoscreen.run_emergency"
 if [ "$WITH_IMAGE" = 1 ]; then
   run cp "$BUILD/alpine.img" "$DST/alpine.img"
 fi

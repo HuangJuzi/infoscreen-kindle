@@ -1,5 +1,5 @@
 #!/bin/sh
-# 设备侧引导脚本。由 trigger.html 通过 nativeBridge request_upload 以 root 触发。
+# 设备侧引导脚本。由书库入口（documents/infoscreen.sh → dispatch.sh）以 root 触发。
 # 用法：sh /mnt/us/infoscreen/bootstrap/bootstrap.sh [--dry-run]
 set -eu
 

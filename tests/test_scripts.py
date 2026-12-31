@@ -12,6 +12,12 @@ SCRIPTS = sorted(
     if "downloads" not in p.parts and "build" not in p.parts
 )
 
+# device/entry/ 下的文件不走 infoscreen/，而是落到 userstore 根目录和书库
+ENTRY_TARGETS = {
+    "entry/entry.sh": ["documents/infoscreen.sh", "emergency.sh", "RUNME.sh"],
+    "entry/infoscreen.run_emergency": ["documents/infoscreen.run_emergency"],
+}
+
 
 def test_scripts_found():
     assert SCRIPTS, "没有找到任何 shell 脚本"
@@ -61,6 +67,8 @@ def test_deploy_copies_every_device_file(tmp_path):
     """把 deploy.sh 真跑进一个临时目录（不碰设备），device/ 下每个文件都要落地。
 
     漏拷一个文件在设备上就是「脚本不存在」，而这一步在 PC 上完全能测。
+    device/entry/ 下的入口文件例外：它们必须落在 userstore 根目录和书库里，
+    不在 infoscreen/ 下面（书库条目要能被 framework 扫到）。
     """
     usb = tmp_path / "usb"
     usb.mkdir()
@@ -79,7 +87,25 @@ def test_deploy_copies_every_device_file(tmp_path):
     assert files
     for path in files:
         rel = path.relative_to(ROOT / "device")
-        assert (dst / rel).exists(), rel
+        targets = ENTRY_TARGETS.get(str(rel))
+        if targets is None:
+            assert (dst / rel).exists(), rel
+        else:
+            for target in targets:
+                assert (usb / target).exists(), target
     assert (dst / "data" / "logs").is_dir()
     assert (dst / "logs").is_dir()
     assert (dst / "push").is_dir()
+
+
+def test_entry_script_escalates_and_detaches():
+    """入口脚本的两个硬要求：提权到 root、脱离会话后台运行。
+
+    少了提权：挂载/chroot/停 framework 全部失败。
+    少了 setsid：启动器卸载应用时 kill -9 子进程，活儿干到一半就被杀。
+    """
+    text = (ROOT / "device" / "entry" / "entry.sh").read_text(encoding="utf-8")
+    assert "/var/local/kmc/bin/su" in text
+    assert "setsid" in text
+    assert "dispatch.sh" in text
+    assert "# Name:" in text  # sh_integration 用它当书库里的显示名
