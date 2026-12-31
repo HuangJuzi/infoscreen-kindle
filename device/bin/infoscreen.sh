@@ -114,14 +114,27 @@ run_pending() {
   fi
 }
 
-# /mnt/us 可用且 rootfs 的 bind 挂载跟当前 /mnt/us 是同一个 superblock（st_dev 一致）。
-# USB 插着时 /mnt/us 是卸掉的；拔出后重新挂载换了 superblock，旧的 bind 挂载就失效了。
+# /mnt/us 可用且 rootfs 里的 bind 挂载还指向当前 /mnt/us（不是 USB 拔插前留下的旧挂载）。
+# 判断方法：在 /mnt/us 上建一个探针文件，看 rootfs/host/mnt/us 里能否看到它。
+# USB 插着时 /mnt/us 是卸掉的；拔出后重新挂载换了 superblock，旧 bind 挂载就看不到新文件了。
 mounts_fresh() {
   [ -f "$USB_ROOT/infoscreen/alpine.img" ] || return 1
   grep -qs " $MNT " "$MOUNTS" || return 1
-  u=$(stat -c %d "$USB_ROOT" 2>/dev/null || echo "?")
-  r=$(stat -c %d "$MNT/host/mnt/us" 2>/dev/null || echo "?")
-  [ "$u" != "?" ] && [ "$u" = "$r" ]
+  probe=".mount-probe.$$"
+  if ! touch "$USB_ROOT/infoscreen/run/$probe" 2>/dev/null; then
+    return 1
+  fi
+  if [ -f "$MNT/host/mnt/us/infoscreen/run/$probe" ]; then
+    rm -f "$USB_ROOT/infoscreen/run/$probe" "$MNT/host/mnt/us/infoscreen/run/$probe" 2>/dev/null || true
+    return 0
+  fi
+  rm -f "$USB_ROOT/infoscreen/run/$probe" 2>/dev/null || true
+  return 1
+}
+
+# 进程还活着（排除已退出但还没 wait 的僵尸）
+alive() {
+  [ -r "/proc/$1/stat" ] && ! grep -q ') Z ' "/proc/$1/stat" 2>/dev/null
 }
 
 loop() {
@@ -130,20 +143,25 @@ loop() {
   child=""
   trap 'if [ -n "$child" ]; then kill "$child" 2>/dev/null || true; fi; exit 0' TERM INT
   mode=$(cat "$MODEFILE" 2>/dev/null || echo info)
+  need_remount=0
   while true; do
-    # 每轮重新打开日志：/mnt/us 重新挂载后旧的日志 fd 指向旧挂载，再写也到不了新日志里。
-    # USB 插着时 /mnt/us 是卸掉的，路径不存在，等它回来（不能用 exec 直接重定向，失败会退出 shell）
+    # 1. 重新打开日志：/mnt/us 重新挂载后旧的日志 fd 指向旧挂载，再写也到不了新日志里。
+    #    USB 插着时 /mnt/us 是卸掉的，路径不存在，等它回来（不能用 exec 直接重定向，失败会退出 shell）
     if [ -d "$BASE/logs" ] && touch "$LOGFILE" 2>/dev/null; then
       exec >> "$LOGFILE" 2>&1
     else
+      need_remount=1
       sleep 2
       continue
     fi
-    # USB 拔插后不会再有 framework_ready（framework 已被我们停掉），循环自己等 /mnt/us 回来并重挂
-    if ! mounts_fresh; then
+    # 2. USB 拔插后 /mnt/us 换了挂载，旧的 bind 挂载失效；framework 已停，
+    #    不会再触发 framework_ready，循环自己重卸重挂
+    if [ "$need_remount" = 1 ] || ! mounts_fresh; then
       sh "$BASE/bin/umount-rootfs.sh" >/dev/null 2>&1 || true
       sh "$BASE/bin/mount-rootfs.sh" >/dev/null 2>&1 || true
+      need_remount=0
       if ! mounts_fresh; then
+        need_remount=1
         sleep 2
         continue
       fi
@@ -158,6 +176,24 @@ loop() {
     sh "$BASE/bin/chroot-run.sh" /usr/bin/python3 /app/main.py --mode "$mode" &
     child=$!
     echo "$child" > "$DAEMONPID"
+    # 守护进程跑着的时候也要盯着 /mnt/us：USB 插上/拔出后挂载失效，
+    # 立刻停掉守护进程（否则它会卡在失效的 /data 上写不进去），等重挂后重启
+    while alive "$child"; do
+      if ! mounts_fresh; then
+        # 不能 wait：USB 插着时守护进程可能卡在旧 vfat 的 I/O 上（D 状态），
+        # wait 会永远等下去；直接放弃这个子进程，重挂后另起新的
+        kill "$child" 2>/dev/null || true
+        child=""
+        need_remount=1
+        break
+      fi
+      sleep 2
+    done
+    if [ -z "$child" ]; then
+      # 因为挂载失效被停掉：回到循环顶部等 /mnt/us 回来并重挂，不算异常退出
+      rm -f "$DAEMONPID"
+      continue
+    fi
     rc=0
     wait "$child" || rc=$?
     child=""
@@ -178,8 +214,12 @@ start() {
   # 不卸只靠 mount-rootfs 的幂等判断会把旧挂载当成还在，chroot 里看到的是旧 /mnt/us。
   run sh "$BASE/bin/umount-rootfs.sh"
   run sh "$BASE/bin/mount-rootfs.sh"
-  sync_upstart
-  run_pending
+  sync_upstart || echo "[infoscreen] 同步 upstart 配置失败（继续）" >&2
+  run_pending || echo "[infoscreen] 执行排队动作失败（继续）" >&2
+  if [ "$DRY" = 0 ] && [ -f "$PIDFILE" ] && kill -0 "$(cat "$PIDFILE")" 2>/dev/null; then
+    echo "[infoscreen] 已启动"
+    return 0
+  fi
   run sh -c "setsid nohup sh $BASE/bin/infoscreen.sh loop >> $LOGFILE 2>&1 &"
   echo "[infoscreen] 已启动"
 }

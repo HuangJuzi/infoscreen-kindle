@@ -2,7 +2,7 @@
 # 设备环境诊断：只读，不改任何东西。把文件系统/内核模块/loop 设备的情况写到 logs/diag.txt。
 # 起因：probe-env 第一步 `mount -o loop alpine.img` 报 `unknown filesystem type 'ext4'`。
 # 用法：sh /mnt/us/infoscreen/bin/diag.sh [--dry-run]
-set -eu
+set -u
 
 BASE=${INFOSCREEN_BASE:-/mnt/us/infoscreen}
 OUT=$BASE/logs/diag.txt

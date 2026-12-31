@@ -38,4 +38,12 @@ do
   fi
 done
 
+# 卸掉镜像对应的 loop 设备：USB 拔插后旧的 loop 设备还占着旧 vfat 上的文件，
+# 不释放的话每次拔插泄漏一个 loop，十几次后就没 loop 可用了。
+if [ "$DRY" = 0 ] && command -v losetup >/dev/null 2>&1; then
+  for dev in $(losetup -a 2>/dev/null | grep -F "($IMG)" | cut -d: -f1); do
+    losetup -d "$dev" 2>/dev/null || true
+  done
+fi
+
 echo "[umount] ok"

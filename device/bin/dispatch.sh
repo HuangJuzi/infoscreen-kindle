@@ -11,6 +11,7 @@ set -eu
 
 BASE=${INFOSCREEN_BASE:-/mnt/us/infoscreen}
 ACTION_FILE=$BASE/data/next-action
+LOCKDIR=$BASE/run/dispatch.lock
 DRY=0
 [ "${1:-}" = "--dry-run" ] && DRY=1
 
@@ -23,6 +24,24 @@ run() {
 }
 
 [ "$DRY" = 1 ] && echo "# dry-run"
+
+# 开机时 kmc bridge 的 emergency.sh 和 upstart 的 start 可能同时跑 dispatch，
+# 不加锁两边会互相覆盖 next-action（实测 17:09 跑完了但队列又变回原样）。
+# 用 mkdir 原子抢锁；持锁进程已经不在了（断电/被 kill）就把锁清掉重抢。
+if [ "$DRY" = 0 ]; then
+  mkdir -p "$BASE/run"
+  if ! mkdir "$LOCKDIR" 2>/dev/null; then
+    holder=$(cat "$LOCKDIR/pid" 2>/dev/null || true)
+    if [ -n "$holder" ] && kill -0 "$holder" 2>/dev/null; then
+      echo "[dispatch] 已有 dispatch 在运行 pid=$holder，跳过"
+      exit 0
+    fi
+    rm -rf "$LOCKDIR"
+    mkdir "$LOCKDIR" 2>/dev/null || { echo "[dispatch] 抢锁失败，跳过"; exit 0; }
+  fi
+  echo $$ > "$LOCKDIR/pid"
+  trap 'rm -rf "$LOCKDIR"' EXIT INT TERM
+fi
 
 if [ -f "$ACTION_FILE" ]; then
   actions=$(cat "$ACTION_FILE" 2>/dev/null || true)

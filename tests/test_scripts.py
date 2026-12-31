@@ -327,9 +327,10 @@ def _fake_infoscreen_base(tmp_path):
         (ROOT / "device" / "bin" / "infoscreen.sh").read_text(encoding="utf-8"),
         encoding="utf-8",
     )
-    # loop 每轮检查 /mnt/us 与 rootfs 里的 bind 挂载是不是同一个 superblock
+    # loop 用探针文件检查 rootfs 里的 bind 挂载是否还指向当前 /mnt/us；用符号链接模拟 bind
     (base / "alpine.img").write_text("", encoding="utf-8")
-    (base / "rootfs" / "host" / "mnt" / "us").mkdir(parents=True)
+    (base / "rootfs" / "host" / "mnt").mkdir(parents=True)
+    (base / "rootfs" / "host" / "mnt" / "us").symlink_to(tmp_path)
     (tmp_path / "mounts").write_text(f"dev {base}/rootfs ext3 rw 0 0\n", encoding="utf-8")
     return base, calls, daemon_started
 
@@ -361,6 +362,44 @@ def test_loop_remounts_when_usb_replug_changes_superblock(tmp_path):
         # USB 拔出后 /mnt/us 回来了
         usb_img.write_text("", encoding="utf-8")
         assert _wait_for(daemon_started.exists, timeout=10), calls.read_text()
+    finally:
+        subprocess.run(
+            ["sh", str(base / "bin" / "infoscreen.sh"), "stop"],
+            capture_output=True, text=True, env=env,
+        )
+
+
+def test_loop_kills_daemon_when_usb_plugged_and_restarts_after_unplug(tmp_path):
+    """守护进程跑着的时候 USB 插上：/mnt/us 卸载、旧挂载失效，守护进程必须被停掉，
+    拔掉 USB 重挂后再重新起一个（旧守护进程卡在失效挂载上，写不进也刷不了屏）。"""
+    base, calls, daemon_started = _fake_infoscreen_base(tmp_path)
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    (fake_bin / "ps").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    (fake_bin / "ps").chmod(0o755)
+    env = _start_env(base, tmp_path, {"PATH": f"{fake_bin}:{os.environ['PATH']}"})
+    try:
+        r = subprocess.run(
+            ["sh", str(base / "bin" / "infoscreen.sh"), "start"],
+            capture_output=True, text=True, env=env,
+        )
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert _wait_for(daemon_started.exists)
+        assert _wait_for(lambda: (base / "run" / "daemon.pid").exists())
+        first_daemon = int((base / "run" / "daemon.pid").read_text().strip())
+        before = calls.read_text().splitlines().count("mount-rootfs.sh")
+
+        # USB 插上：/mnt/us 卸载（alpine.img 不可见）
+        (base / "alpine.img").unlink()
+        assert _wait_for(lambda: not _alive(first_daemon), timeout=10)
+        assert _wait_for(lambda: not (base / "run" / "daemon.pid").exists())
+
+        # USB 拔掉：/mnt/us 回来，循环重挂并重新起守护进程
+        (base / "alpine.img").write_text("", encoding="utf-8")
+        assert _wait_for(lambda: (base / "run" / "daemon.pid").exists(), timeout=10)
+        second_daemon = int((base / "run" / "daemon.pid").read_text().strip())
+        assert second_daemon != first_daemon
+        assert calls.read_text().splitlines().count("mount-rootfs.sh") > before
     finally:
         subprocess.run(
             ["sh", str(base / "bin" / "infoscreen.sh"), "stop"],
@@ -634,6 +673,73 @@ def test_infoscreen_start_syncs_changed_upstart_conf(tmp_path):
         assert (upstart_dir / "infoscreen.conf").read_text() == new_conf
         assert (tmp_path / "probe.log").read_text().strip() == "ran-probe"
         assert (base / "data" / "next-action").read_text().strip() == ""
+        assert _wait_for(daemon_started.exists)
+    finally:
+        subprocess.run(
+            ["sh", str(base / "bin" / "infoscreen.sh"), "stop"],
+            capture_output=True, text=True, env=env,
+        )
+
+
+def test_dispatch_lock_prevents_concurrent_run(tmp_path):
+    """开机时 emergency.sh 和 upstart 的 start 会同时跑 dispatch，必须加锁避免互相覆盖队列。"""
+    base = _fake_dispatch_base(tmp_path)
+    (base / "run").mkdir()
+    (base / "run" / "dispatch.lock").mkdir()
+    holder = subprocess.Popen(["sleep", "60"])
+    try:
+        (base / "run" / "dispatch.lock" / "pid").write_text(f"{holder.pid}\n", encoding="utf-8")
+        (base / "data" / "next-action").write_text("probe-env\n", encoding="utf-8")
+        env = dict(os.environ)
+        env["INFOSCREEN_BASE"] = str(base)
+        r = subprocess.run(
+            ["sh", str(ROOT / "device" / "bin" / "dispatch.sh")],
+            capture_output=True, text=True, env=env,
+        )
+        assert r.returncode == 0, r.stdout + r.stderr
+        assert "已有 dispatch 在运行" in r.stdout
+        assert "ran-env" not in r.stdout
+        assert (base / "data" / "next-action").read_text().strip() == "probe-env"
+    finally:
+        holder.kill()
+
+
+def test_dispatch_clears_stale_lock(tmp_path):
+    """持锁进程已经死了（断电等），锁要能自动清掉。"""
+    base = _fake_dispatch_base(tmp_path)
+    (base / "run" / "dispatch.lock").mkdir(parents=True)
+    (base / "run" / "dispatch.lock" / "pid").write_text("999999\n", encoding="utf-8")
+    (base / "data" / "next-action").write_text("probe-env\n", encoding="utf-8")
+    env = dict(os.environ)
+    env["INFOSCREEN_BASE"] = str(base)
+    r = subprocess.run(
+        ["sh", str(ROOT / "device" / "bin" / "dispatch.sh")],
+        capture_output=True, text=True, env=env,
+    )
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "ran-env" in r.stdout
+    assert not (base / "run" / "dispatch.lock").exists()
+
+
+def test_infoscreen_start_continues_when_pending_action_fails(tmp_path):
+    """排队的动作失败（比如 diag 里缺工具）不能挡住循环启动，否则就是白屏。"""
+    base, calls, daemon_started = _fake_infoscreen_base(tmp_path)
+    (base / "bin" / "dispatch.sh").write_text(
+        (ROOT / "device" / "bin" / "dispatch.sh").read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    (base / "bin" / "probe-env.sh").write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    (base / "data" / "next-action").write_text("probe-env\n", encoding="utf-8")
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    (fake_bin / "ps").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    (fake_bin / "ps").chmod(0o755)
+    env = _start_env(base, tmp_path, {"PATH": f"{fake_bin}:{os.environ['PATH']}"})
+    try:
+        r = subprocess.run(
+            ["sh", str(base / "bin" / "infoscreen.sh"), "start"],
+            capture_output=True, text=True, env=env,
+        )
+        assert r.returncode == 0, r.stdout + r.stderr
         assert _wait_for(daemon_started.exists)
     finally:
         subprocess.run(
